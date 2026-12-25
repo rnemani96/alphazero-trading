@@ -18,7 +18,7 @@ AlphaZero does not rely on static rules; it continually evolves its decision-mak
 - **Bayesian Thompson Sampling** ([`thompson_sampling_allocator.py`](file:///D:/alphazero-trading/src/risk/thompson_sampling_allocator.py)): Real-time posterior $\text{Beta}(\alpha_k, \beta_k)$ updating after every trade win/loss, scaling strategy capital multipliers dynamically ($0.2\times$ to $2.5\times$).
 - **Experience Replay Buffer**: Logs state-action-reward tuples $(s_t, a_t, r_t, s_{t+1})$ to prevent catastrophic forgetting.
 - **KARMA Reinforcement Learning** ([`karma_agent.py`](file:///D:/alphazero-trading/src/agents/karma_agent.py)): Daily **PPO (Proximal Policy Optimization)** actor-critic neural network retraining at 15:35 IST on real market trajectories.
-- **Autonomous Strategy Generator & Marketplace** ([`llm_strategy_generator.py`](file:///D:/alphazero-trading/src/agents/llm_strategy_generator.py)): Nightly LLM-guided strategy mutation, automated walk-forward backtesting, and live promotion/retirement of alpha strategies.
+- **Strategy Generator & Marketplace** ([`llm_strategy_generator.py`](file:///D:/alphazero-trading/src/agents/llm_strategy_generator.py)): LLM strategy proposals are not treated as backtested or successful unless a real-data backtest adapter is configured.
 - **Adaptive Recovery Engine** ([`adaptive_recovery_engine.py`](file:///D:/alphazero-trading/src/risk/adaptive_recovery_engine.py)): Dynamically tightens confidence barriers (0.50–0.88) and R:R hurdles based on rolling drawdowns and India VIX.
 
 ### 2. 🤖 Universal LLM Gateway (Local & Cloud APIs)
@@ -42,6 +42,36 @@ AlphaZero is provider-agnostic. Run completely private on local hardware with ze
   - `23:00 IST`: Nightly LLM strategy mutation and backtesting.
 - **1-Click Launchers**: Double-click `start_autonomous.bat` on Windows or execute `./start_autonomous.sh` on Linux/macOS.
 - **Container Stack**: Production-ready `Dockerfile` and `docker-compose.yml`.
+
+---
+
+## Historical TITAN Rule Evaluation
+
+Download adjusted NSE daily candles from Yahoo Finance (starting in 2010), rank the current NIFTY 500 constituents by 2019 traded value, and evaluate daily-eligible TITAN rules with chronological train/validation/test periods:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\historical_titan_backtest.py
+```
+
+The downloaded candles and 2019 universe ranking are stored under `data\raw\historical_nse_daily_2010_2026`; metrics and per-signal trades are written to `data\backtests`. Use `--backtest-only` to rerun without downloading, `--refresh` to redownload, or `--symbols-file` to supply a symbol list.
+
+The default current-constituent universe has survivorship bias. This is overlapping per-signal research, not a portfolio simulation; its 2023–2026 test period has also already been examined in prior analysis, so it is not a pristine holdout. Do not tune against the test results; a genuinely untouched assessment requires future paper-trading data or an unseen time period.
+
+Train and evaluate the OHLCV-derived candlestick model on the same downloaded data:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\train_candlestick_pattern_model.py
+```
+
+This writes labeled samples to `data\training_data`, a chronological validation/test report to `data\backtests`, and a research-only model artifact to `models`. Candle pattern labels are computed from historical OHLCV; the artifact is not connected to order execution and remains non-actionable until an untouched holdout supports it.
+
+To scan the latest completed daily bars with ₹100,000 of **paper** capital:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\live_candlestick_paper_check.py --capital 100000
+```
+
+This uses Yahoo Finance daily data (which may be delayed), excludes an unfinished current-session candle, and records hypothetical sizing only. It never submits broker orders; the current model remains gated to HOLD.
 
 ---
 
@@ -78,7 +108,7 @@ The system coordinates 20 specialized, decoupled agents communicating over an in
 | Agent | Module | Core Functionality |
 | :--- | :--- | :--- |
 | **ZEUS** | `src/agents/zeus_agent.py` | Master strategy aggregation & multi-signal voting coordinator |
-| **TITAN** | `src/agents/titan_agent.py` | 45-indicator algorithmic engine (5m/15m trend, momentum, mean-reversion) |
+| **TITAN** | `src/agents/titan_agent.py` | Timeframe-filtered technical rule engine for 5m/15m signals |
 | **NEXUS** | `src/agents/intraday_regime_agent.py` | Machine-learning regime classifier (Trending, Sideways, Volatile, Risk-Off) |
 | **HERMES** | `src/agents/news_sentiment_agent.py` | Real-time financial NLP sentiment & news impact score |
 | **ORACLE** | `src/agents/oracle_agent.py` | Directional trend velocity predictor: calculates $P(\text{Rise})$ vs $P(\text{Fall})$ |
@@ -224,7 +254,7 @@ alphazero-trading/
 ├── src/
 │   ├── agents/                 # 20 Collaborative Trading Agents
 │   │   ├── zeus_agent.py       # Chief decision & multi-signal coordinator
-│   │   ├── titan_agent.py      # 45-indicator technical voting suite
+│   │   ├── titan_agent.py      # Timeframe-filtered technical voting suite
 │   │   ├── karma_agent.py      # PPO Reinforcement learning agent
 │   │   ├── llm_provider.py     # Universal LLM Gateway (Local + Cloud)
 │   │   └── ...
