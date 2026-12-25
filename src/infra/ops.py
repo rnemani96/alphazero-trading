@@ -257,7 +257,7 @@ def get_health_status(agents: Dict = None, data_fetcher=None) -> Dict:
         "healthy":    True,
         "cpu_pct":    psutil.cpu_percent(interval=0.1),
         "ram_pct":    psutil.virtual_memory().percent,
-        "disk_pct":   psutil.disk_usage('/').percent,
+        "disk_pct":   psutil.disk_usage(str(_ROOT)).percent,
         "agents":     {},
         "data":       {},
         "files":      {},

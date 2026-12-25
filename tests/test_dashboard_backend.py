@@ -59,6 +59,15 @@ def test_missing_evaluator_has_no_fabricated_performance():
     assert response.json()["win_rate"] == 0
 
 
+def test_health_endpoint_reports_system_status():
+    client = TestClient(backend.create_app())
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert {"healthy", "cpu_pct", "ram_pct", "disk_pct"}.issubset(response.json())
+
+
 def test_websocket_initial_snapshot_matches_dashboard_contract():
     client = TestClient(backend.create_app())
 
