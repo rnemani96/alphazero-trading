@@ -32,6 +32,7 @@ from typing import Dict, List, Any, Optional, Tuple
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(os.path.join(ROOT, 'logs'), exist_ok=True)
+STATUS_FILE = os.path.join(ROOT, 'logs', 'status.json')
 
 logging.basicConfig(
     level=logging.INFO,

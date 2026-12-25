@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, time as day_time, timedelta
@@ -20,6 +21,14 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.agents.candlestick_pattern_model import (  # noqa: E402
+    ALL_FEATURES,
+    build_pattern_features,
+)
+
 INDIA = ZoneInfo("Asia/Kolkata")
 MODEL_PATH = ROOT / "models" / "candlestick_pattern_model.joblib"
 STATE_PATH = ROOT / "data" / "paper" / "intraday_online_paper_state.joblib"

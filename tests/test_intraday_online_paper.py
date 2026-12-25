@@ -222,6 +222,35 @@ class IntradayOnlinePaperTests(unittest.TestCase):
         self.assertEqual(result["status"], "stale_feed_blocked")
         self.assertEqual(result["processed_bars"], 0)
 
+    def test_ingest_builds_pattern_features_and_records_live_outcome_sample(self):
+        with tempfile.TemporaryDirectory() as directory:
+            engine = IntradayPaperEngine(
+                ["TEST"],
+                state_path=Path(directory) / "state.joblib",
+                events_path=Path(directory) / "events.jsonl",
+                report_dir=Path(directory) / "reports",
+            )
+            previous = pd.date_range("2025-01-03 15:20", periods=2, freq="min")
+            engine.bootstrap({
+                "TEST": bars(previous),
+                BENCHMARK: bars(previous),
+            })
+            live = pd.date_range("2025-01-06 09:15", periods=45, freq="min")
+            index = previous.append(live)
+            closes = [100.0, 100.1, *[100.2 + i * 0.1 for i in range(len(live))]]
+
+            result = engine.ingest(
+                {
+                    "TEST": bars(index, closes),
+                    BENCHMARK: bars(index, closes),
+                },
+                now=datetime(2025, 1, 6, 10, 0, tzinfo=INDIA),
+            )
+
+        self.assertEqual(result["status"], "updated")
+        self.assertGreater(result["processed_bars"], 0)
+        self.assertEqual(engine.state["pending_labels"][-1]["symbol"], "TEST")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1284,7 +1284,7 @@ def _post_market_tasks():
             _state['last_wf_date'] = this_week
             best  = results.get('best', 'N/A')
             gates = results.get('gate_check', {})
-            logger.info("Walk-forward complete — best: %s | all_gates: %s",
+            logger.info("Rolling backtest screen complete — best candidate: %s | metric thresholds: %s",
                         best, gates.get('all_passed', False))
             # Monte Carlo stress test — instantiated with actual trade returns
             mc_text = ""
@@ -1316,7 +1316,7 @@ def _post_market_tasks():
                     logger.debug("Monte Carlo: %s", mc_exc)
             _send_telegram(
                 f"📊 Weekly backtest: best={best}\n"
-                f"Gates passed: {gates.get('all_passed')}{mc_text}"
+                f"Screening thresholds passed (not live approval): {gates.get('all_passed')}{mc_text}"
             )
             # Reload NEXUS XGBoost model if retrained this week
             if agents.get('NEXUS') and os.path.exists(_nexus_model_path):
@@ -1833,10 +1833,11 @@ def _run_iteration():
             # Size position
             macro_status = _state.get('macro_status', 'LIVE')
             action_dir = sig.get('action') or sig.get('signal', 'BUY')
+            trade_type = str(sig.get('trade_type', 'SWING')).upper()
             size_result = _sizer.size(
                 strat, price, atr, vix, macro_status, regime, 
                 confidence=sig.get('confidence', 0.5),
-                is_intraday=is_intraday_sig,
+                is_intraday=trade_type in {'INTRADAY', 'MIS'},
                 action=action_dir,
             )
             qty         = size_result['qty']
@@ -2315,8 +2316,8 @@ def _send_daily_eod_summary():
         net_today = today_pnl - today_charges
         
         rec_info = "BALANCED_GROWTH (Deficit: ₹0.00)"
-        if _rec_engine:
-            rec_state = _rec_engine.get_state_summary()
+        if _recovery_engine:
+            rec_state = _recovery_engine.get_state_summary()
             rec_info = f"{rec_state.get('mode', 'BALANCED_GROWTH')} (Deficit: ₹{rec_state.get('current_deficit', 0):.2f})"
 
         trade_stats = f"• *Today's Closed Trades*: {len(today_trades)} ({len(wins)}W / {len(losses)}L)\n• *Win Rate*: {(len(wins)/len(today_trades)*100):.1f}%\n" if today_trades else "• *Today's Trades*: No positions closed today\n"

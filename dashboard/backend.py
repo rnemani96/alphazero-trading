@@ -5,7 +5,7 @@ FastAPI dashboard backend.
 """
 
 from __future__ import annotations
-import os, json, logging, math, threading, asyncio, webbrowser, time, ssl, urllib.request
+import os, re, json, logging, math, threading, asyncio, webbrowser, time, ssl, urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Optional, List
@@ -396,7 +396,6 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                             "agent_scores": status_data.get("agent_scores", {}),
                             "quotes": status_data.get("quotes", {}),
                             "karma": status_data.get("karma", {}),
-                            "candidates": status_data.get("candidates", []),
                         }
                         await websocket.send_text(_safe_json_dumps(ws_payload))
                         
