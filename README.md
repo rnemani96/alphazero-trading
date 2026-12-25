@@ -73,6 +73,14 @@ To scan the latest completed daily bars with ₹100,000 of **paper** capital:
 
 This uses Yahoo Finance daily data (which may be delayed), excludes an unfinished current-session candle, and records hypothetical sizing only. It never submits broker orders; the current model remains gated to HOLD.
 
+Replay the candidate model as a cash-constrained ₹3,00,000 portfolio and compare it with NIFTYBEES:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\evaluate_candlestick_portfolio.py --capital 300000
+```
+
+This is a historical fixed-horizon simulation with position and drawdown limits, not a live-trading approval.
+
 ---
 
 ## 🏛️ Agent Swarm Architecture
