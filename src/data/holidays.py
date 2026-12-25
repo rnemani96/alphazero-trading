@@ -10,6 +10,7 @@ import requests
 
 logger = logging.getLogger("HolidaysTracker")
 CACHE_FILE = os.path.join(os.path.dirname(__file__), "..", "..", "data", "cache", "nse_holidays.json")
+_HOLIDAY_CACHE = {}
 
 # Fallback holidays for 2026 (Bootstrap)
 FALLBACK_HOLIDAYS = {
@@ -66,6 +67,8 @@ def fetch_nse_holidays(year: int) -> dict:
 def _get_annual_holidays() -> dict:
     """Retrieve holidays, preferring a cached copy for the current year. Updates dynamically."""
     current_year = datetime.now().year
+    if current_year in _HOLIDAY_CACHE:
+        return dict(_HOLIDAY_CACHE[current_year])
     
     # Ensure cache directory exists
     os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
@@ -76,7 +79,8 @@ def _get_annual_holidays() -> dict:
             with open(CACHE_FILE, "r") as f:
                 data = json.load(f)
                 if data.get("year") == current_year and data.get("holidays"):
-                    return data["holidays"]
+                    _HOLIDAY_CACHE[current_year] = data["holidays"]
+                    return dict(data["holidays"])
         except Exception:
             pass
             
@@ -96,7 +100,12 @@ def _get_annual_holidays() -> dict:
         except Exception:
             pass
             
-    return fresh_holidays
+    _HOLIDAY_CACHE[current_year] = fresh_holidays
+    return dict(fresh_holidays)
+
+def is_market_holiday(day: date) -> bool:
+    """Return whether a date appears in the current NSE holiday calendar."""
+    return day.isoformat() in _get_annual_holidays()
 
 def get_holiday_status() -> dict:
     """Returns today's holiday status and the next upcoming holiday dynamically."""

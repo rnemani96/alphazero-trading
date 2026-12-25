@@ -7,9 +7,11 @@ In LIVE mode: routes to OpenAlgo with all safety checks.
 import os
 import time
 import logging
+import math
 import requests
 from datetime import datetime
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Optional
 
 logger = logging.getLogger("MERCURY")
@@ -29,7 +31,7 @@ class OrderResult:
     entry_price:  float = 0.0
     filled_price: float = 0.0
     slippage_pct: float = 0.0
-    status:       str   = "PENDING"   # FILLED / REJECTED / PENDING / COMPLETED
+    status:       str   = "PENDING"   # FILLED / PARTIAL / REJECTED / PENDING / UNKNOWN
     mode:         str   = "PAPER"     # PAPER / LIVE
     timestamp:    str   = field(default_factory=lambda: datetime.now().isoformat())
     reason:       str   = ""
@@ -110,41 +112,126 @@ class PaperExecutor:
 class OpenAlgoExecutor:
     """Live order execution via OpenAlgo API. Called ONLY in LIVE mode."""
 
-    MAX_RETRIES      = 3
-    RETRY_DELAY_S    = 0.05  # 50 ms between retries (Optimized for NSE Co-Location latency)
-
     def __init__(self):
         self.host  = OPENALGO_HOST
         self.key   = OPENALGO_KEY
         self.fills: list[OrderResult] = []
+        self._unconfirmed_symbols: set[str] = set()
 
     def _headers(self):
         return {"Content-Type": "application/json", "X-API-KEY": self.key}
 
-    def _post_with_retry(self, endpoint: str, payload: dict) -> dict:
-        """POST with 3× retry + 500ms backoff. Raises on final failure."""
-        url      = f"{self.host}{endpoint}"
-        last_err = None
-        for attempt in range(1, self.MAX_RETRIES + 1):
+    def _post_once(self, endpoint: str, payload: dict) -> dict:
+        """Send a single state-changing request; an ambiguous outcome is not retried."""
+        resp = requests.post(
+            f"{self.host}{endpoint}",
+            json=payload,
+            headers=self._headers(),
+            timeout=5,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError(f"{endpoint} returned a non-object response")
+        return data
+
+    def _order_result(
+        self, data: dict, symbol: str, direction: str, qty: int, entry_price: float
+    ) -> OrderResult:
+        order_id = str(data.get("orderid") or data.get("order_id") or "")
+        response_status = str(data.get("status", "")).strip().upper()
+        if response_status in {"REJECTED", "REJECT", "ERROR", "FAILED", "FAILURE"}:
+            status = "REJECTED"
+            filled_qty = 0
+            fill_price = 0.0
+            reason = str(data.get("message") or data.get("error") or response_status)
+        else:
             try:
-                resp = requests.post(url, json=payload,
-                                     headers=self._headers(), timeout=5)
-                resp.raise_for_status()
-                return resp.json()
-            except requests.exceptions.HTTPError:
-                raise   # 4xx/5xx — don't retry broker rejections
-            except Exception as e:
-                last_err = e
-                logger.warning("[LIVE] %s attempt %d/%d failed: %s",
-                               endpoint, attempt, self.MAX_RETRIES, e)
-                if attempt < self.MAX_RETRIES:
-                    time.sleep(self.RETRY_DELAY_S)
-        raise ConnectionError(f"{endpoint} failed after {self.MAX_RETRIES} retries: {last_err}")
+                qty_value = data.get("qty_filled", data.get("filled_quantity"))
+                price_value = data.get("fill_price")
+                if qty_value is None or price_value is None:
+                    raise ValueError
+                filled_qty = int(qty_value)
+                fill_price = float(price_value)
+                if (
+                    filled_qty <= 0
+                    or filled_qty > qty
+                    or not math.isfinite(fill_price)
+                    or fill_price <= 0
+                ):
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                filled_qty = 0
+                fill_price = 0.0
+                status = "PENDING" if order_id else "UNKNOWN"
+                reason = (
+                    "Order response did not confirm a valid fill; "
+                    "reconcile with broker."
+                )
+            else:
+                status = "FILLED" if filled_qty == qty else "PARTIAL"
+                reason = (
+                    f"Broker-confirmed fill @ ₹{fill_price:.2f} "
+                    f"({filled_qty}/{qty} filled)"
+                )
+                if not order_id:
+                    status = "UNKNOWN"
+                    reason = "Fill data lacks a broker order ID; reconcile with broker."
+
+        if status in {"PARTIAL", "PENDING", "UNKNOWN"}:
+            self._unconfirmed_symbols.add(symbol.upper())
+        slip = (
+            abs(fill_price - entry_price) / entry_price * 100
+            if entry_price > 0 and fill_price > 0
+            else 0.0
+        )
+        result = OrderResult(
+            order_id=order_id or "UNKNOWN",
+            external_id=order_id,
+            symbol=symbol,
+            direction=direction,
+            qty=filled_qty,
+            entry_price=entry_price,
+            filled_price=fill_price,
+            slippage_pct=slip,
+            status=status,
+            mode="LIVE",
+            reason=reason,
+            data=data,
+        )
+        self.fills.append(result)
+        return result
 
     def place_order(self, symbol: str, direction: str, qty: int,
                     entry_price: float, order_type: str = "MARKET",
                     product: str = "MIS") -> OrderResult:
-        """Place a live order via OpenAlgo with retry logic."""
+        """Place one live order; only explicit broker fill data counts as a fill."""
+        symbol = str(symbol).strip().upper()
+        direction = str(direction).strip().upper()
+        if not symbol or direction not in {"BUY", "SELL"}:
+            raise ValueError("A symbol and BUY/SELL direction are required.")
+        if isinstance(qty, bool) or not isinstance(qty, Integral) or qty <= 0:
+            raise ValueError("Order quantity must be a positive integer.")
+        qty = int(qty)
+        entry_price = float(entry_price)
+        if not math.isfinite(entry_price) or entry_price < 0:
+            raise ValueError("Reference price must be finite and non-negative.")
+        if order_type.upper() != "MARKET" and entry_price <= 0:
+            raise ValueError("Limit orders require a positive reference price.")
+        if symbol in self._unconfirmed_symbols:
+            return OrderResult(
+                order_id="UNCONFIRMED",
+                symbol=symbol,
+                direction=direction,
+                qty=0,
+                entry_price=entry_price,
+                status="UNKNOWN",
+                mode="LIVE",
+                reason=(
+                    "A prior order for this symbol is unresolved; "
+                    "reconcile with broker."
+                ),
+            )
         payload = {
             "symbol":    symbol,
             "exchange":  "NSE",
@@ -155,33 +242,44 @@ class OpenAlgoExecutor:
             "price":     str(round(entry_price, 2)) if order_type != "MARKET" else "0",
         }
         try:
-            data = self._post_with_retry("/placeorder", payload)
-            oid        = data.get("orderid", "UNKNOWN")
-            fill       = data.get("fill_price", entry_price)
-            qty_filled = int(data.get("qty_filled") or data.get("filled_quantity") or qty)
-            slip       = abs(fill - entry_price) / entry_price * 100 if entry_price else 0
-            # Partial fill handling — broker may return qty_filled < requested qty
-            status = "FILLED" if qty_filled >= qty else ("PARTIAL" if qty_filled > 0 else "REJECTED")
-            if qty_filled < qty:
-                logger.warning("[LIVE] Partial fill: requested=%d  filled=%d  symbol=%s",
-                               qty, qty_filled, symbol)
-            result = OrderResult(
-                order_id=oid, external_id=oid, symbol=symbol, direction=direction, qty=qty_filled,
-                entry_price=entry_price, filled_price=fill,
-                slippage_pct=slip, status=status, mode="LIVE",
-                reason=f"OpenAlgo fill @ ₹{fill:.2f} ({qty_filled}/{qty} filled)",
-                data=data
-            )
-            self.fills.append(result)
-            logger.info("[LIVE] %s %s ×%d @₹%.2f", direction, symbol, qty, fill)
+            data = self._post_once("/placeorder", payload)
+            result = self._order_result(data, symbol, direction, qty, entry_price)
+            if result.status == "FILLED":
+                logger.info(
+                    "[LIVE] %s %s ×%d @₹%.2f",
+                    direction, symbol, result.qty, result.filled_price,
+                )
+            elif result.status in {"PARTIAL", "PENDING", "UNKNOWN"}:
+                logger.error(
+                    "[LIVE] %s order requires broker reconciliation: %s",
+                    symbol, result.reason,
+                )
             return result
         except Exception as e:
-            logger.error("[LIVE] Order FAILED after retries: %s", e)
-            return OrderResult(
-                order_id="FAILED", symbol=symbol, direction=direction, qty=qty,
-                entry_price=entry_price, filled_price=0, slippage_pct=0,
-                status="REJECTED", mode="LIVE", reason=str(e)
+            http_response = getattr(e, "response", None)
+            rejected = (
+                isinstance(e, requests.exceptions.HTTPError)
+                and http_response is not None
+                and 400 <= http_response.status_code < 500
             )
+            status = "REJECTED" if rejected else "UNKNOWN"
+            if status == "UNKNOWN":
+                self._unconfirmed_symbols.add(symbol)
+            result = OrderResult(
+                order_id="FAILED" if rejected else "UNKNOWN",
+                symbol=symbol,
+                direction=direction,
+                qty=0,
+                entry_price=entry_price,
+                filled_price=0,
+                slippage_pct=0,
+                status=status,
+                mode="LIVE",
+                reason=f"Order outcome is {'rejected' if rejected else 'unknown'}: {e}",
+            )
+            self.fills.append(result)
+            logger.error("[LIVE] %s order outcome %s: %s", symbol, status, e)
+            return result
 
     def execute_trade(self, signal: dict) -> dict:
         """Requirement for MercuryAgent: high-precision live execution."""
@@ -198,7 +296,7 @@ class OpenAlgoExecutor:
             )
             
         return {
-            'success': res.status == "FILLED",
+            'success': res.status in {"FILLED", "PARTIAL"},
             'fill_price': res.filled_price,
             'quantity': res.qty,
             'order_id': res.order_id,
@@ -207,33 +305,9 @@ class OpenAlgoExecutor:
 
     def execute_with_patience(self, symbol: str, direction: str, qty: int,
                               entry_price: float, wait_seconds: int = 30) -> OrderResult:
-        """Requirement #3.4: Patient Limit Order (Wait 30s before market buy)."""
-        logger.info(f"[PATIENT] Placing limit order for {symbol} @ ₹{entry_price:.2f} (wait {wait_seconds}s)")
-        
-        # 1. Place Limit Order
-        limit_result = self.place_order(symbol, direction, qty, entry_price, order_type="LIMIT")
-        if limit_result.status == "FILLED":
-            return limit_result
-            
-        # 2. Wait and poll status (Simulation for now; OpenAlgo needs /orderstatus endpoint)
-        start_time = time.time()
-        while time.time() - start_time < wait_seconds:
-            # check_status = self._get_with_retry(f"/orderstatus/{limit_result.order_id}")
-            # if check_status.get('status') == 'FILLED': return ...
-            time.sleep(2) # Polling interval
-            
-        # 3. If still pending, cancel and go market
-        logger.info(f"[PATIENT] {symbol} limit not filled. Switching to MARKET.")
-        self.cancel_order(limit_result.order_id)
-        return self.place_order(symbol, direction, qty, entry_price, order_type="MARKET")
-
-    def cancel_order(self, order_id: str) -> bool:
-        """Cancel a pending order via OpenAlgo."""
-        try:
-            self._post_with_retry("/cancelorder", {"orderid": order_id})
-            return True
-        except Exception:
-            return False
+        """Submit one limit order; never replace it without verified cancel/fill status."""
+        logger.info("[PATIENT] Placing one limit order for %s @ ₹%.2f", symbol, entry_price)
+        return self.place_order(symbol, direction, qty, entry_price, order_type="LIMIT")
 
     def place_bracket_order(self, symbol: str, direction: str, qty: int,
                              entry_price: float, stop_loss: float,
@@ -242,6 +316,25 @@ class OpenAlgoExecutor:
         Bracket order — exchange manages SL + target automatically (MIS/BO product).
         SL and squareoff are point distances from entry, not absolute prices.
         """
+        symbol = str(symbol).strip().upper()
+        direction = str(direction).strip().upper()
+        if not symbol or direction not in {"BUY", "SELL"}:
+            raise ValueError("A symbol and BUY/SELL direction are required.")
+        if isinstance(qty, bool) or not isinstance(qty, Integral) or qty <= 0:
+            raise ValueError("Order quantity must be a positive integer.")
+        qty = int(qty)
+        entry_price = float(entry_price)
+        stop_loss = float(stop_loss)
+        target = float(target)
+        if not all(
+            math.isfinite(value) and value > 0
+            for value in (entry_price, stop_loss, target)
+        ):
+            raise ValueError("Entry, stop loss and target must be finite positive prices.")
+        if direction == "BUY" and not stop_loss < entry_price < target:
+            raise ValueError("BUY bracket requires stop loss < entry price < target.")
+        if direction == "SELL" and not target < entry_price < stop_loss:
+            raise ValueError("SELL bracket requires target < entry price < stop loss.")
         sl_pts  = abs(entry_price - stop_loss)
         tgt_pts = abs(target - entry_price)
         payload = {
@@ -257,26 +350,37 @@ class OpenAlgoExecutor:
             "trailing_sl": "0",
         }
         try:
-            data = self._post_with_retry("/placeorder", payload)
-            oid  = data.get("orderid", "UNKNOWN")
-            fill = data.get("fill_price", entry_price)
-            result = OrderResult(
-                order_id=oid, symbol=symbol, direction=direction, qty=qty,
-                entry_price=entry_price, filled_price=fill,
-                slippage_pct=0.0, status="FILLED", mode="LIVE",
-                reason=f"Bracket order @ ₹{fill:.2f}  SL={sl_pts:.2f}pts  TGT={tgt_pts:.2f}pts"
-            )
-            self.fills.append(result)
-            logger.info("[LIVE BO] %s %s ×%d  SL=₹%.2f  TGT=₹%.2f",
-                        direction, symbol, qty, stop_loss, target)
+            data = self._post_once("/placeorder", payload)
+            result = self._order_result(data, symbol, direction, qty, entry_price)
+            if result.status == "FILLED":
+                logger.info("[LIVE BO] %s %s ×%d  SL=₹%.2f  TGT=₹%.2f",
+                            direction, symbol, result.qty, stop_loss, target)
             return result
         except Exception as e:
             logger.error("[LIVE BO] Bracket order failed: %s", e)
-            return OrderResult(
-                order_id="FAILED", symbol=symbol, direction=direction, qty=qty,
-                entry_price=entry_price, filled_price=0, slippage_pct=0,
-                status="REJECTED", mode="LIVE", reason=str(e)
+            http_response = getattr(e, "response", None)
+            rejected = (
+                isinstance(e, requests.exceptions.HTTPError)
+                and http_response is not None
+                and 400 <= http_response.status_code < 500
             )
+            status = "REJECTED" if rejected else "UNKNOWN"
+            if status == "UNKNOWN":
+                self._unconfirmed_symbols.add(symbol)
+            result = OrderResult(
+                order_id="FAILED" if rejected else "UNKNOWN",
+                symbol=symbol,
+                direction=direction,
+                qty=0,
+                entry_price=entry_price,
+                filled_price=0,
+                slippage_pct=0,
+                status=status,
+                mode="LIVE",
+                reason=f"Bracket order outcome requires reconciliation: {e}",
+            )
+            self.fills.append(result)
+            return result
 
     def modify_order(self, order_id: str, symbol: str,
                      new_price: float = 0.0, new_trigger: float = 0.0,
@@ -291,8 +395,8 @@ class OpenAlgoExecutor:
             "trigger_price": str(round(new_trigger, 2)),
         }
         try:
-            data = self._post_with_retry("/modifyorder", payload)
-            ok   = data.get("status", "").upper() in ("SUCCESS", "MODIFIED", "COMPLETE", "")
+            data = self._post_once("/modifyorder", payload)
+            ok   = data.get("status", "").upper() in ("SUCCESS", "MODIFIED", "COMPLETE")
             logger.info("[LIVE] ModifyOrder %s → ₹%.2f  ok=%s", order_id, new_price, ok)
             return ok
         except Exception as e:
@@ -303,8 +407,8 @@ class OpenAlgoExecutor:
         """Cancel a specific open order."""
         payload = {"orderid": order_id, "symbol": symbol, "exchange": "NSE"}
         try:
-            data = self._post_with_retry("/cancelorder", payload)
-            ok   = data.get("status", "").upper() in ("SUCCESS", "CANCELLED", "COMPLETE", "")
+            data = self._post_once("/cancelorder", payload)
+            ok   = data.get("status", "").upper() in ("SUCCESS", "CANCELLED", "COMPLETE")
             logger.info("[LIVE] CancelOrder %s  ok=%s", order_id, ok)
             return ok
         except Exception as e:
@@ -313,18 +417,45 @@ class OpenAlgoExecutor:
 
     def close_position(self, position: dict) -> dict:
         """Requirement #3.4: Live position closure."""
-        symbol = position.get('symbol')
+        symbol = str(position.get("symbol", "")).strip().upper()
         qty    = position.get('quantity', position.get('qty', 0))
-        # For simple square off, we place an opposite market order
-        direction = "SELL" if "BUY" in str(position.get('side', 'BUY')).upper() else "BUY"
+        position_direction = str(
+            position.get("direction", position.get("side", "BUY"))
+        ).upper()
+        if not symbol:
+            return {"success": False, "error": "A position symbol is required."}
+        if (
+            isinstance(qty, bool)
+            or not isinstance(qty, Integral)
+            or qty <= 0
+        ):
+            return {"success": False, "error": "Position quantity must be positive."}
+        if position_direction not in {"BUY", "LONG", "SELL", "SHORT"}:
+            return {"success": False, "error": "Position direction is invalid."}
+        try:
+            entry_price = float(position.get("entry_price", 0))
+        except (TypeError, ValueError):
+            return {"success": False, "error": "Position entry price is invalid."}
+        if not math.isfinite(entry_price) or entry_price <= 0:
+            return {"success": False, "error": "Position entry price is invalid."}
+        is_long = position_direction in {"BUY", "LONG"}
+        direction = "SELL" if is_long else "BUY"
         logger.info(f"[LIVE] Squaring off {symbol} ({qty} units)")
         
         try:
             res = self.place_order(symbol, direction, qty, 0.0, order_type="MARKET")
+            realized_qty = res.qty if res.status in {"FILLED", "PARTIAL"} else 0
+            pnl_per_share = (
+                res.filled_price - entry_price
+                if is_long
+                else entry_price - res.filled_price
+            )
             return {
                 'success': res.status == "FILLED",
                 'fill_price': res.filled_price,
-                'pnl': (res.filled_price - position.get('entry_price', 0)) * qty if direction == "SELL" else 0
+                'quantity': realized_qty,
+                'pnl': pnl_per_share * realized_qty,
+                'error': res.reason if res.status != "FILLED" else "",
             }
         except Exception as e:
             logger.error(f"Live close failed: {e}")

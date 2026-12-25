@@ -31,13 +31,17 @@ const CHARGES = {
 function calcNetPnl(pos) {
   const { entryPrice=0, cp=0, qty=0, tt="SWING" } = pos;
   const isIntraday = tt === "INTRADAY";
+  const direction = String(pos.direction??pos.dir??pos.side??pos.action??"BUY").toUpperCase();
+  const isShort = direction==="SELL"||direction==="SHORT";
   const turnover   = (entryPrice + cp) * qty;
-  const grossPnl   = (cp - entryPrice) * qty;
+  const grossPnl   = (isShort?entryPrice-cp:cp-entryPrice) * qty;
   const brok  = CHARGES.brokerage * 2;
-  const stt   = isIntraday ? cp*qty*CHARGES.stt_intraday : turnover*CHARGES.stt_delivery;
+  const sttPrice = isShort ? entryPrice : cp;
+  const stt   = isIntraday ? sttPrice*qty*CHARGES.stt_intraday : turnover*CHARGES.stt_delivery;
   const exc   = turnover * CHARGES.exchange_nse;
   const sebi  = turnover * CHARGES.sebi;
-  const stamp = isIntraday ? entryPrice*qty*CHARGES.stamp_intraday : entryPrice*qty*CHARGES.stamp_delivery;
+  const stampPrice = isShort ? cp : entryPrice;
+  const stamp = isIntraday ? stampPrice*qty*CHARGES.stamp_intraday : entryPrice*qty*CHARGES.stamp_delivery;
   const dp    = isIntraday ? 0 : CHARGES.dp_charge;
   const gst   = (brok + exc) * CHARGES.gst_rate;
   const totalCharges = brok + stt + exc + sebi + stamp + dp + gst;
@@ -87,8 +91,8 @@ function indicators(candles) {
   const macdSig=ema(Array.from(macdLine),9);
   const macd=Array.from(macdLine);
   const mh=macd.map((v,i)=>v-macdSig[i]);
-  const gains=[],losses=[];
-  for(let i=1;i<n;i++){const d=c[i]-c[i-1];gains.push(Math.max(0,d));losses.push(Math.max(0,-d));}
+  const gains=Array(n).fill(0),losses=Array(n).fill(0);
+  for(let i=1;i<n;i++){const d=c[i]-c[i-1];gains[i]=Math.max(0,d);losses[i]=Math.max(0,-d);}
   const ag=ema(gains,14),al=ema(losses,14);
   const rsi=ag.map((g,i)=>{const rs=al[i]===0?100:g/al[i];return 100-100/(1+rs);});
   const tr=h.map((hi,i)=>Math.max(hi-l[i],Math.abs(hi-(c[i-1]??c[i])),Math.abs(l[i]-(c[i-1]??c[i]))));
@@ -307,7 +311,7 @@ function ConnBanner({status}) {
 }
 
 // ─── TopNav ───────────────────────────────────────────────────────────────
-function TopNav({regime,indices,paperPnl,time,mode}) {
+function TopNav({regime,indices,paperPnl,time,mode,systemState}) {
   const R=REGIME[regime]??REGIME.TRENDING;
   return (
     <div style={{background:G.surface,borderBottom:`1px solid ${G.border}`,
@@ -320,6 +324,7 @@ function TopNav({regime,indices,paperPnl,time,mode}) {
         </svg>
         <span style={{color:G.text,fontWeight:700,fontSize:14,fontFamily:"monospace",letterSpacing:".06em"}}>AlphaZero Capital</span>
         <Tag label={mode==="LIVE"?"🔴 LIVE TRADING":mode==="PAPER"?"📄 PAPER MODE":"⚠ MODE UNKNOWN"} color={mode==="LIVE"?G.red:mode==="PAPER"?G.yellow:G.orange}/>
+        {systemState?.engine_connected===false&&<Tag label="DASHBOARD ONLY" color={G.orange}/>}
       </div>
       <div style={{width:1,height:20,background:G.border}}/>
       <div style={{display:"flex",gap:16,alignItems:"center"}}>
@@ -343,8 +348,13 @@ function TopNav({regime,indices,paperPnl,time,mode}) {
       </div>
       <div style={{display:"flex",alignItems:"center",gap:6}}>
         <div style={{width:6,height:6,borderRadius:"50%",
-          background:indices.market_open?G.green:G.textMut,
-          boxShadow:indices.market_open?`0 0 8px ${G.green}`:"none"}}/>
+          background:indices.market_open
+            ?(systemState?.market_calendar_verified===true?G.green:G.orange)
+            :G.textMut,
+          boxShadow:indices.market_open&&systemState?.market_calendar_verified===true
+            ?`0 0 8px ${G.green}`:"none"}}
+          title="Market status is an hours estimate; exchange holidays are not verified."
+          aria-label="Market session status is unverified"/>
         <span style={{color:G.textMut,fontSize:11,fontFamily:"monospace"}}>
           {time.toLocaleTimeString("en-IN",{hour12:false})} IST
         </span>
@@ -1307,7 +1317,7 @@ const AGENT_LIST=[
   {id:"APEX",icon:"🎯",color:"#f43f5e",role:"Portfolio",desc:"Top-5 final selection"},
   {id:"NEXUS",icon:"📡",color:"#3b82f6",role:"Regime",desc:"XGBoost market state"},
   {id:"HERMES",icon:"📰",color:"#a78bfa",role:"News",desc:"FinBERT sentiment"},
-  {id:"TITAN",icon:"⚔️",color:"#f0883e",role:"Strategy",desc:"45+ strategy engine"},
+  {id:"TITAN",icon:"⚔️",color:"#f0883e",role:"Strategy",desc:"Timeframe-filtered registered rules"},
   {id:"GUARDIAN",icon:"🛡️",color:"#ef4444",role:"Risk",desc:"Kill switch, position limits"},
   {id:"MERCURY",icon:"🚀",color:"#39c5cf",role:"Executor",desc:"OpenAlgo order routing"},
   {id:"LENS",icon:"🔭",color:"#84cc16",role:"Evaluator",desc:"Signal scoring, win rate"},
@@ -1599,6 +1609,7 @@ function StockModal({stock,onClose,candles,quotes,signals,fundamentals,mode}) {
   const candlePatterns=candles?detectCandlePatterns(candles):[];
   const volAnalysis=candles?computeVolumeAnalysis(candles):null;
   const stockSigs=signals??[];
+  const hasFundamentals=fundamentals&&Object.keys(fundamentals).length>0;
   const buySigs=stockSigs.filter(s=>s.signal===1);
   const sellSigs=stockSigs.filter(s=>s.signal===-1);
   const rating=computeRating(stock.confidence??0.5,buySigs.length,sellSigs.length,stock.score??0);
@@ -1609,7 +1620,7 @@ function StockModal({stock,onClose,candles,quotes,signals,fundamentals,mode}) {
       onClick={e=>{if(e.target===e.currentTarget)onClose();}}>
       <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:12,
         width:"100%",maxWidth:840,maxHeight:"90vh",overflowY:"auto",position:"relative"}}>
-        <button onClick={onClose} style={{position:"sticky",top:14,float:"right",marginRight:14,
+        <button aria-label="Close stock details" onClick={onClose} style={{position:"sticky",top:14,float:"right",marginRight:14,
           background:"none",border:"none",color:G.textSec,fontSize:18,cursor:"pointer",zIndex:1}}>✕</button>
 
         {/* Header */}
@@ -1724,8 +1735,8 @@ function StockModal({stock,onClose,candles,quotes,signals,fundamentals,mode}) {
           )}
           {tab==="fundamentals"&&(
             <div>
-              {!fundamentals
-                ?<Empty icon="📋" title="No fundamentals" sub="Start backend for live fundamental data from screener.in."/>
+              {!hasFundamentals
+                ?<Empty icon="📋" title="No fundamentals" sub="The backend has no fundamentals data for this symbol."/>
                 :<div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:12}}>
                   {Object.entries(fundamentals).map(([key,val])=>(
                     <div key={key} style={{background:G.bg,borderRadius:6,padding:"10px 12px"}}>
@@ -1904,7 +1915,7 @@ export default function App() {
 
   // ── Regime drift + demo data when offline ─────────────────────────────
   useEffect(()=>{
-    if(connStatus==="live") return;
+    if(connStatus!=="offline") return;
     setKarmaStats({episodes:847,win_rate:0.61,best_strategy:"T2 Triple EMA",
       training_active:new Date().getHours()<9||new Date().getHours()>=18,last_training:"21:00 IST"});
     const REGIMES=["TRENDING","SIDEWAYS","VOLATILE","RISK_OFF"];
@@ -2000,7 +2011,7 @@ export default function App() {
   },[getCandles,NSE_UNIVERSE]);
 
   useEffect(()=>{
-    if(connStatus==="live")return;
+    if(connStatus!=="offline")return;
     runSelect();
     const t=setInterval(runSelect,40000);
     return()=>clearInterval(t);
@@ -2055,7 +2066,8 @@ export default function App() {
       fontSize:13,display:"flex",flexDirection:"column",overflow:"hidden"}}>
 
       <ConnBanner status={connStatus}/>
-      <TopNav regime={regime} indices={indices} paperPnl={totalNetPnl} time={now} mode={systemState.mode}/>
+      <TopNav regime={regime} indices={indices} paperPnl={totalNetPnl} time={now}
+        mode={systemState.mode} systemState={systemState}/>
       <TabBar active={tab} setActive={setTab} counts={tabCounts}/>
 
       <div style={{flex:1,padding:"20px 24px",width:"100%",overflowY:"auto",overflowX:"hidden"}}>

@@ -33,9 +33,11 @@ USAGE (in main.py):
 from __future__ import annotations
 import json
 import logging
+import math
 import os
 import threading
 from datetime import datetime, timedelta, date
+from numbers import Integral
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
@@ -208,14 +210,73 @@ class ActivePortfolio:
         direction:  str   = "BUY",    # BUY (Long) | SELL (Short)
     ) -> Dict:
         """Register a new open position."""
+        symbol = str(symbol).strip().upper()
+        if not symbol:
+            raise ValueError("A position symbol is required.")
+        if (
+            isinstance(quantity, bool)
+            or not isinstance(quantity, Integral)
+            or quantity <= 0
+        ):
+            raise ValueError("Position quantity must be a positive integer.")
+        quantity = int(quantity)
+        try:
+            entry_price = float(entry_price)
+            atr = float(atr)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Entry price and ATR must be numeric.") from exc
+        if not math.isfinite(entry_price) or entry_price <= 0:
+            raise ValueError("Entry price must be finite and positive.")
+        if not math.isfinite(atr) or atr < 0:
+            raise ValueError("ATR must be finite and non-negative.")
+        direction = str(direction).strip().upper()
+        direction = {"LONG": "BUY", "SHORT": "SELL"}.get(direction, direction)
+        if direction not in {"BUY", "SELL"}:
+            raise ValueError("Position direction must be BUY or SELL.")
+        trade_type = str(trade_type or "SWING").strip().upper()
+        if target is not None:
+            try:
+                target = float(target)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Target must be a finite positive price.") from exc
+        if stop_loss is not None:
+            try:
+                stop_loss = float(stop_loss)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Stop loss must be a finite positive price.") from exc
+
         with self._lock:
             # Fallback targets if not provided
-            if direction.upper() == "BUY":
-                t = target    or round(entry_price * (1 + self.default_target_pct / 100), 2)
-                sl = stop_loss or round(entry_price * (1 - self.default_sl_pct / 100), 2)
+            if direction == "BUY":
+                t = (
+                    target if target not in (None, 0)
+                    else round(entry_price * (1 + self.default_target_pct / 100), 2)
+                )
+                sl = (
+                    stop_loss if stop_loss not in (None, 0)
+                    else round(entry_price * (1 - self.default_sl_pct / 100), 2)
+                )
             else:
-                t = target    or round(entry_price * (1 - self.default_target_pct / 100), 2)
-                sl = stop_loss or round(entry_price * (1 + self.default_sl_pct / 100), 2)
+                t = (
+                    target if target not in (None, 0)
+                    else round(entry_price * (1 - self.default_target_pct / 100), 2)
+                )
+                sl = (
+                    stop_loss if stop_loss not in (None, 0)
+                    else round(entry_price * (1 + self.default_sl_pct / 100), 2)
+                )
+
+            if (
+                not math.isfinite(t)
+                or t <= 0
+                or not math.isfinite(sl)
+                or sl <= 0
+            ):
+                raise ValueError("Target and stop loss must be finite positive prices.")
+            if direction == "BUY" and not sl < entry_price < t:
+                raise ValueError("BUY positions require stop loss < entry price < target.")
+            if direction == "SELL" and not t < entry_price < sl:
+                raise ValueError("SELL positions require target < entry price < stop loss.")
 
             max_days = self.max_positional_days if trade_type == "POSITIONAL" else self.max_swing_days
             pos = {
@@ -230,7 +291,7 @@ class ActivePortfolio:
                 "strategy":      strategy,
                 "trade_type":    trade_type,
                 "regime":        regime,
-                "direction":     direction.upper(),
+                "direction":     direction,
                 "status":        PositionStatus.OPEN,
                 "opened_at":     datetime.now(IST).isoformat(),
                 "closed_at":     None,
@@ -454,25 +515,47 @@ class ActivePortfolio:
 
     def adjust_stop_loss(self, symbol: str, new_sl: float, trade_type: str = "SWING"):
         """Manually adjust stop-loss for an open position."""
+        try:
+            new_sl = float(new_sl)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Stop loss must be a finite positive price.") from exc
+        if not math.isfinite(new_sl) or new_sl <= 0:
+            raise ValueError("Stop loss must be a finite positive price.")
+
         with self._lock:
             key = f"{symbol}:{trade_type}"
             pos = self.positions.get(key)
             if pos and pos.get("status") == PositionStatus.OPEN:
                 old = pos["stop_loss"]
+                entry_price = pos["entry_price"]
+                is_short = pos.get("direction", "BUY").upper() in {"SELL", "SHORT"}
+                current_price = pos.get("current_price", entry_price)
+                if (is_short and new_sl <= current_price) or (not is_short and new_sl >= current_price):
+                    raise ValueError("Stop loss must remain beyond the current price on the risk side.")
                 pos["stop_loss"] = round(new_sl, 2)
-                pos["sl_pct"]    = round((pos["entry_price"] - new_sl) / pos["entry_price"] * 100, 2)
+                sl_distance = new_sl - entry_price if is_short else entry_price - new_sl
+                pos["sl_pct"] = round(sl_distance / entry_price * 100, 2)
                 self._save()
                 logger.info("[ActivePortfolio] %s SL adjusted: ₹%.2f → ₹%.2f", symbol, old, new_sl)
 
     def adjust_quantity(self, symbol: str, new_qty: int, trade_type: str = "SWING"):
         """Manually adjust quantity for an open position."""
+        if isinstance(new_qty, bool) or not isinstance(new_qty, int) or new_qty <= 0:
+            raise ValueError("Quantity must be a positive integer.")
+
         with self._lock:
             key = f"{symbol}:{trade_type}"
             pos = self.positions.get(key)
             if pos and pos.get("status") == PositionStatus.OPEN:
                 old = pos["quantity"]
+                entry_price = pos["entry_price"]
+                current_price = pos.get("current_price", entry_price)
+                is_short = pos.get("direction", "BUY").upper() in {"SELL", "SHORT"}
                 pos["quantity"] = new_qty
-                pos["invested_amount"] = round(pos["entry_price"] * new_qty, 2)
+                pos["invested_amount"] = round(entry_price * new_qty, 2)
+                pnl_per_share = entry_price - current_price if is_short else current_price - entry_price
+                pos["unrealised_pnl"] = round(pnl_per_share * new_qty, 2)
+                pos["pnl_pct"] = round(pnl_per_share / entry_price * 100, 2)
                 self._save()
                 logger.info("[ActivePortfolio] %s quantity adjusted: %d → %d", symbol, old, new_qty)
 
@@ -492,16 +575,27 @@ class ActivePortfolio:
             losing   = [p for p in hist if p.get("realised_pnl", 0) <= 0]
             win_rate = len(winning) / max(len(hist), 1) * 100
 
-            near_target = [
-                p for p in open_pos
-                if p["target"] > 0 and p["current_price"] > 0 and
-                (p["target"] - p["current_price"]) / p["target"] < 0.02
-            ]
-            near_sl = [
-                p for p in open_pos
-                if p["stop_loss"] > 0 and p["current_price"] > 0 and
-                (p["current_price"] - p["stop_loss"]) / p["current_price"] < 0.015
-            ]
+            near_target = []
+            near_sl = []
+            for pos in open_pos:
+                target = pos["target"]
+                stop_loss = pos["stop_loss"]
+                current = pos["current_price"]
+                is_short = pos.get("direction", "BUY").upper() in {"SELL", "SHORT"}
+                if target > 0 and current > 0:
+                    target_distance = (
+                        (current - target) / target
+                        if is_short else (target - current) / target
+                    )
+                    if 0 <= target_distance < 0.02:
+                        near_target.append(pos)
+                if stop_loss > 0 and current > 0:
+                    stop_distance = (
+                        (stop_loss - current) / current
+                        if is_short else (current - stop_loss) / current
+                    )
+                    if 0 <= stop_distance < 0.015:
+                        near_sl.append(pos)
 
             return {
                 "open_positions":   open_pos,

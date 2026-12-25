@@ -15,7 +15,7 @@ logger = logging.getLogger("DashboardBackend")
 # ── Safe imports ──────────────────────────────────────────────────────────────
 try:
     from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request
-    from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+    from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.staticfiles import StaticFiles
     import uvicorn
@@ -145,10 +145,16 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                 return HTMLResponse(content=_HTML.read_bytes().decode("utf-8", errors="replace"))
         return HTMLResponse(content="<h1>AlphaZero Capital</h1><p>Dashboard HTML not found.</p>")
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon():
+        return Response(status_code=204)
+
     @app.get("/api/status")
     async def status():
         from dotenv import load_dotenv
         load_dotenv()
+        market_hours_active = is_market_open()
+        next_open_estimate = next_market_open().isoformat()
         agent_statuses = {}
         for name, agent in _agents_ref.items():
             try:
@@ -159,11 +165,16 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                 }
             except Exception: agent_statuses[name] = {"alive": False, "status": "error"}
         return JSONResponse({
-            "market_open": is_market_open(),
-            "next_open": next_market_open().isoformat(),
+            "market_open": None,
+            "market_hours_active": market_hours_active,
+            "market_calendar_verified": False,
+            "market_session_status": "UNVERIFIED",
+            "next_open": None,
+            "next_open_estimate": next_open_estimate,
             "mode": os.getenv('MODE', 'PAPER'),
             "initial_capital": float(os.getenv('INITIAL_CAPITAL', '1000000')),
             "dashboard_auth_required": bool(os.getenv("DASHBOARD_SECRET")),
+            "engine_connected": bool(_agents_ref),
             "agents": agent_statuses,
             "timestamp": datetime.now().isoformat(),
         })
@@ -308,8 +319,10 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
         # Risk Management Overrides
         if cmd == "set_qty":
             symbol = payload.get("symbol", "").upper()
+            qty = payload.get("qty", 0)
+            if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
+                raise HTTPException(status_code=422, detail="qty must be a positive integer")
             try:
-                qty = int(payload.get("qty", 0))
                 found = False
                 for k in ap.open_positions.keys():
                     if k.startswith(symbol + ":") or k == symbol:
@@ -321,6 +334,8 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                         break
                 if found: return {"result": f"Quantity for {symbol} updated to {qty}"}
                 return {"result": f"{symbol} not found", "error": True}
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
             except Exception as e:
                 return {"result": str(e), "error": True}
                 
@@ -328,6 +343,11 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
             symbol = payload.get("symbol", "").upper()
             try:
                 sl = float(payload.get("sl", 0))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="sl must be a finite positive price") from exc
+            if not math.isfinite(sl) or sl <= 0:
+                raise HTTPException(status_code=422, detail="sl must be a finite positive price")
+            try:
                 found = False
                 for k in ap.open_positions.keys():
                     if k.startswith(symbol + ":") or k == symbol:
@@ -340,6 +360,8 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                         break
                 if found: return {"result": f"SL for {symbol} updated to {sl}"}
                 return {"result": f"{symbol} not found", "error": True}
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
             except Exception as e:
                 return {"result": str(e), "error": True}
                 
@@ -421,7 +443,11 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                         ws_payload = {
                             "type": "status",
                             "system": {
-                                "status": "RUNNING", "mode": os.getenv('MODE', 'PAPER'),
+                                "status": "RUNNING" if _agents_ref else "DASHBOARD_ONLY",
+                                "engine_connected": bool(_agents_ref),
+                                "market_calendar_verified": False,
+                                "market_session_status": "UNVERIFIED",
+                                "mode": os.getenv('MODE', 'PAPER'),
                                 "initial_capital": float(os.getenv('INITIAL_CAPITAL', '1000000')),
                                 "dashboard_auth_required": bool(os.getenv("DASHBOARD_SECRET")),
                                 "timestamp": datetime.now().isoformat(), "agents": agent_statuses,

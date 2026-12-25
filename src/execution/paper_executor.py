@@ -13,6 +13,8 @@ Real implementation:
 import random
 import time
 import logging
+import math
+from numbers import Integral
 from datetime import datetime
 from typing import Dict, Optional, Any
 
@@ -94,32 +96,88 @@ class PaperExecutor:
           symbol, signal/action (BUY/SELL), quantity (optional),
           price/ltp/current_price (optional — falls back to cached price)
         """
-        symbol   = signal.get('symbol', 'UNKNOWN')
-        action   = (signal.get('signal') or signal.get('action', 'BUY')).upper()
-        qty      = signal.get('quantity', 0) or 1
+        symbol = signal.get('symbol')
+        if not isinstance(symbol, str) or not symbol.strip():
+            return {'success': False, 'error': 'A symbol is required'}
+        symbol = symbol.strip().upper()
+        if symbol in self._positions:
+            return {'success': False, 'error': f'Position already open for {symbol}'}
 
-        # --- Get real price (not hardcoded) ---
-        raw_price = (
-            signal.get('price') or
-            signal.get('ltp') or
-            signal.get('current_price') or
-            signal.get('entry_price') or
-            self._prices.get(symbol) or
-            0.0
-        )
+        raw_action = signal.get('action')
+        if raw_action is None:
+            raw_action = signal.get('signal', 'BUY')
+        if isinstance(raw_action, bool):
+            return {'success': False, 'error': 'Action must be BUY or SELL'}
+        if raw_action == 1:
+            action = 'BUY'
+        elif raw_action == -1:
+            action = 'SELL'
+        else:
+            action = str(raw_action).strip().upper()
+            action = {'LONG': 'BUY', 'SHORT': 'SELL'}.get(action, action)
+        if action not in {'BUY', 'SELL'}:
+            return {'success': False, 'error': 'Action must be BUY or SELL'}
 
-        if not raw_price or raw_price <= 0:
-            # Still no price - can't fill
-            logger.error(f"[PAPER] No price available for {symbol} — trade rejected")
-            return {'success': False, 'error': f'No LTP available for {symbol}'}
+        qty = signal.get('quantity', signal.get('qty'))
+        if isinstance(qty, bool) or not isinstance(qty, Integral) or qty <= 0:
+            return {'success': False, 'error': 'Quantity must be a positive integer'}
+        qty = int(qty)
+
+        raw_price = None
+        for candidate in (
+            signal.get('price'),
+            signal.get('ltp'),
+            signal.get('current_price'),
+            signal.get('entry_price'),
+            self._prices.get(symbol),
+        ):
+            if candidate is None or candidate == 0 or candidate == '':
+                continue
+            try:
+                raw_price = float(candidate)
+            except (TypeError, ValueError):
+                return {'success': False, 'error': f'Invalid price for {symbol}'}
+            break
+        if raw_price is None or not math.isfinite(raw_price) or raw_price <= 0:
+            logger.error("[PAPER] No valid price available for %s — trade rejected", symbol)
+            return {'success': False, 'error': f'No valid LTP available for {symbol}'}
+
+        raw_atr = signal.get('atr')
+        try:
+            atr = raw_price * 0.015 if raw_atr in (None, 0) else float(raw_atr)
+        except (TypeError, ValueError):
+            return {'success': False, 'error': 'ATR must be a finite positive number'}
+        if not math.isfinite(atr) or atr <= 0:
+            return {'success': False, 'error': 'ATR must be a finite positive number'}
 
         # --- Apply level 2 order book impact ---
         fill_price, slip_bps = self._simulate_order_book_fill(action, qty, raw_price)
 
         # --- Stop loss and target from signal ---
-        atr       = signal.get('atr', raw_price * 0.015)
-        stop_loss = signal.get('stop_loss') or round(raw_price - 2 * atr, 2)
-        target    = signal.get('target')    or round(raw_price + 3 * atr, 2)
+        stop_raw = signal.get('stop_loss')
+        target_raw = signal.get('target')
+        try:
+            stop_loss = (
+                float(stop_raw) if stop_raw not in (None, 0)
+                else fill_price + 2 * atr if action == 'SELL'
+                else fill_price - 2 * atr
+            )
+            target = (
+                float(target_raw) if target_raw not in (None, 0)
+                else fill_price - 3 * atr if action == 'SELL'
+                else fill_price + 3 * atr
+            )
+        except (TypeError, ValueError):
+            return {'success': False, 'error': 'Stop loss and target must be valid prices'}
+        if (
+            not math.isfinite(stop_loss)
+            or not math.isfinite(target)
+            or stop_loss <= 0
+            or target <= 0
+            or (action == 'BUY' and not stop_loss < fill_price < target)
+            or (action == 'SELL' and not target < fill_price < stop_loss)
+        ):
+            return {'success': False, 'error': 'Stop loss and target must bracket the fill on the correct side'}
 
         logger.info(
             f"[PAPER] {action} {symbol} ×{qty} @₹{fill_price:.2f} "
@@ -198,12 +256,24 @@ class PaperExecutor:
         Called every iteration by main loop with latest prices.
         Updates unrealised P&L and auto-closes stops/targets.
         """
-        self._prices.update(prices)
+        valid_prices = {}
+        for symbol, raw_price in prices.items():
+            try:
+                price = float(raw_price)
+            except (TypeError, ValueError):
+                logger.warning("[PAPER] Ignoring invalid price for %s", symbol)
+                continue
+            if not math.isfinite(price) or price <= 0:
+                logger.warning("[PAPER] Ignoring invalid price for %s", symbol)
+                continue
+            valid_prices[symbol] = price
+
+        self._prices.update(valid_prices)
         to_close = []
 
         for sym, pos in list(self._positions.items()):
-            price = prices.get(sym)
-            if not price:
+            price = valid_prices.get(sym)
+            if price is None:
                 continue
 
             pos['current_price'] = price

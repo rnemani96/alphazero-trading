@@ -482,6 +482,12 @@ def _is_market_hours() -> bool:
     now = datetime.now(IST)
     if now.weekday() >= 5:
         return False
+    try:
+        from src.data.holidays import is_market_holiday
+        if is_market_holiday(now.date()):
+            return False
+    except Exception as exc:
+        logger.warning("NSE holiday check unavailable: %s", exc)
     total = now.hour * 60 + now.minute
     # NSE Pre-market starts at 09:00; Live trading at 09:15
     return 9 * 60 <= total <= 15 * 60 + 30
@@ -912,7 +918,17 @@ def _update_positions(prices: Dict[str, float]):
     """Tick ActivePortfolio and feed closed trade outcomes to KARMA."""
     if not AP:
         return
+    if settings.MODE == "PAPER" and executor and hasattr(executor, "update_prices"):
+        executor.update_prices(prices)
     closed, updated, partials = AP.update_prices(prices)
+    if settings.MODE == "PAPER" and executor and hasattr(executor, "get_positions"):
+        active_symbols = {
+            str(pos.get("symbol", "")).upper()
+            for pos in AP.open_positions.values()
+        }
+        for symbol, position in executor.get_positions().items():
+            if symbol.upper() not in active_symbols:
+                executor.close_position(position)
     
     # ── P1 #5 Logic: Forward trailing stops to broker ──
     if updated and agents.get('MERCURY'):
@@ -949,39 +965,47 @@ def _update_positions(prices: Dict[str, float]):
         try:
             from src.data.trend_velocity_predictor import TrendVelocityPredictor
             _tvp_history = _state.get('mdata_15m_history', {})
-            for sym, pos in list(AP.open_positions.items()):
+            for position_key, pos in list(AP.open_positions.items()):
+                sym = pos.get("symbol") or str(position_key).split(":", 1)[0]
                 hist_df = _tvp_history.get(sym)
                 if hist_df is None or hist_df.empty:
                     continue
                 threat_result = TrendVelocityPredictor.evaluate_position_threat(pos, hist_df)
                 if threat_result.get('reversal_threat') and threat_result.get('threat_severity') in ('HIGH', 'CRITICAL'):
-                    action_side = pos.get('action', 'BUY')
+                    action_side = str(pos.get('direction', pos.get('action', 'BUY'))).upper()
                     current_price = prices.get(sym, pos.get('current_price', pos.get('entry_price', 0)))
                     entry_price   = pos.get('entry_price', current_price)
                     current_sl    = pos.get('stop_loss', 0)
-                    # Calculate breakeven price (entry + small buffer for charges)
-                    be_price = entry_price * 1.003 if action_side == 'BUY' else entry_price * 0.997
-                    # Only tighten; never widen the stop
-                    if action_side == 'BUY' and be_price > current_sl:
+                    is_short = action_side in {"SELL", "SHORT"}
+                    be_price = entry_price * (0.997 if is_short else 1.003)
+                    should_tighten = be_price < current_sl if is_short else be_price > current_sl
+                    if should_tighten:
+                        try:
+                            AP.adjust_stop_loss(
+                                sym,
+                                be_price,
+                                trade_type=str(pos.get("trade_type", "SWING")).upper(),
+                            )
+                        except ValueError as exc:
+                            logger.warning("Threat stop rejected for %s: %s", sym, exc)
+                            continue
                         logger.info(
-                            "⚠️ THREAT DETECTED %s | P(Fall)=%.0f%% | Moving SL → BE ₹%.2f",
-                            sym, threat_result.get('fall_probability', 0) * 100, be_price
+                            "⚠️ THREAT DETECTED %s | %s=%.0f%% | Moving SL → BE ₹%.2f",
+                            sym,
+                            "P(Rise)" if is_short else "P(Fall)",
+                            threat_result.get(
+                                'rise_probability' if is_short else 'fall_probability', 0
+                            ) * 100,
+                            be_price,
                         )
-                        AP.open_positions[sym]['stop_loss'] = be_price
                         if agents.get('MERCURY') and pos.get('broker_id') not in (None, '', 'FAILED'):
                             try:
                                 agents['MERCURY'].modify_order(
                                     order_id=pos['broker_id'], symbol=sym,
                                     new_price=be_price, new_trigger=be_price, order_type="SL-M"
                                 )
-                            except Exception:
-                                pass
-                    elif action_side == 'SELL' and be_price < current_sl:
-                        logger.info(
-                            "⚠️ THREAT DETECTED %s | P(Rise)=%.0f%% | Moving SL → BE ₹%.2f",
-                            sym, threat_result.get('rise_probability', 0) * 100, be_price
-                        )
-                        AP.open_positions[sym]['stop_loss'] = be_price
+                            except Exception as exc:
+                                logger.error("Threat stop broker update failed for %s: %s", sym, exc)
         except Exception as tvp_err:
             logger.debug("Position threat scan error: %s", tvp_err)
 
@@ -1707,8 +1731,14 @@ def _run_iteration():
                 _state['atlas_scores'] = atlas_scores
 
             if agents.get('APEX') and hasattr(agents['APEX'], 'select_portfolio') and scored_sigma:
-                blocked = set(AP.open_positions.keys()) if AP else set()
-                top_candidates = [s for s in scored_sigma if s.get('symbol') not in blocked]
+                blocked = {
+                    str(pos.get('symbol', '')).upper()
+                    for pos in AP.open_positions.values()
+                } if AP else set()
+                top_candidates = [
+                    s for s in scored_sigma
+                    if str(s.get('symbol', '')).upper() not in blocked
+                ]
                 selected = agents['APEX'].select_portfolio(top_candidates, {}, regime)
                 _state['selected_stocks'] = selected
         except Exception as exc:
@@ -2120,12 +2150,19 @@ def _run_iteration():
         for sig in final_signals:
             try:
                 sym = sig.get('symbol')
+                if not sym:
+                    logger.error("Skipping trade signal without a symbol: %s", sig)
+                    continue
+                sym_key = str(sym).upper()
                 # Protect against multiple signals for same symbol executing in one cycle
-                if sym in executed_in_batch:
+                if sym_key in executed_in_batch:
                     continue
                 
                 # Double check ActivePortfolio to prevent duplicate open positions
-                if AP and sym in AP.open_positions:
+                if AP and any(
+                    str(pos.get('symbol', '')).upper() == sym_key
+                    for pos in AP.open_positions.values()
+                ):
                     logger.info("🔒 BLOCKED (already invested): %s", sym)
                     continue
 
@@ -2134,10 +2171,16 @@ def _run_iteration():
                 
                 if result and (result.get('success') or result.get('status') in ('COMPLETE', 'filled')):
                     fill_price = result.get('fill_price', sig.get('price', 0))
+                    filled_quantity = result.get('quantity')
+                    if filled_quantity is not None:
+                        sig['quantity'] = filled_quantity
+                    for level in ('target', 'stop_loss'):
+                        if result.get(level) is not None:
+                            sig[level] = result[level]
                     broker_id  = result.get('order_id') or result.get('broker_id') or ""
                     _state['last_trade_time'][sym] = time.time()  # Record execution time
                     _register_trade(sig, fill_price, regime, broker_id)
-                    executed_in_batch.add(sym)
+                    executed_in_batch.add(sym_key)
                     executed += 1
                 else:
                     reason = result.get('error') or result.get('reason') or 'Unknown error'
