@@ -79,7 +79,7 @@ Replay the candidate model as a cash-constrained ₹3,00,000 portfolio and compa
 .\.venv\Scripts\python.exe scripts\evaluate_candlestick_portfolio.py --capital 300000
 ```
 
-This is a historical fixed-horizon simulation with position and drawdown limits, not a live-trading approval.
+The report compares pattern-only, context-only, and combined models against NIFTYBEES using fixed-horizon portfolio rules, cash/position limits, costs, and a drawdown halt. It is not a live-trading approval.
 
 ---
 

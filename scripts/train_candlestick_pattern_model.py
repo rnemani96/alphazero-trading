@@ -436,11 +436,21 @@ def train_and_evaluate() -> Dict[str, Any]:
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
     import joblib
 
+    research_variants = {
+        name: {
+            "model": result["model"],
+            "feature_names": result["feature_names"],
+            "threshold": result["threshold"],
+            "selected_hyperparameters": result["parameters"],
+        }
+        for name, result in fitted.items()
+    }
     joblib.dump(
         {
             "model": candidate,
             "feature_names": list(ALL_FEATURES),
             "threshold": threshold,
+            "research_variants": research_variants,
             "label_horizon_bars": HORIZON_BARS,
             "round_trip_cost": ROUND_TRIP_COST,
             "paper_eligible": paper_eligible,

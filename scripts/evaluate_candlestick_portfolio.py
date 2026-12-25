@@ -338,32 +338,49 @@ def run_evaluation(
     )
     test = split_samples(samples, "test")
     artifact = joblib.load(MODEL_PATH)
-    feature_names = artifact["feature_names"]
-    model = artifact["model"]
-    probabilities = model.predict_proba(test.loc[:, feature_names])[:, 1]
-    candidates = test[
-        ["symbol", "signal_date", "entry_date", "exit_date"]
-    ].copy()
-    candidates["probability"] = probabilities
-
-    symbols = list(dict.fromkeys(candidates["symbol"].tolist() + ["NIFTYBEES"]))
+    variants = artifact.get("research_variants") or {
+        "pattern_plus_context": {
+            "model": artifact["model"],
+            "feature_names": artifact["feature_names"],
+            "threshold": artifact["threshold"],
+        }
+    }
+    symbols = list(dict.fromkeys(test["symbol"].tolist() + ["NIFTYBEES"]))
     prices = _load_price_map(symbols)
-    metrics, trades = simulate_portfolio(
-        candidates,
-        prices,
-        starting_capital,
-        float(artifact["threshold"]),
-        max_positions=max_positions,
-        max_position_fraction=max_position_fraction,
-        max_drawdown_fraction=max_drawdown_fraction,
-    )
+    portfolio_by_variant: Dict[str, Any] = {}
+    all_trades: List[Dict[str, Any]] = []
+    for name, variant in variants.items():
+        probabilities = variant["model"].predict_proba(
+            test.loc[:, variant["feature_names"]]
+        )[:, 1]
+        candidates = test[
+            ["symbol", "signal_date", "entry_date", "exit_date"]
+        ].copy()
+        candidates["probability"] = probabilities
+        metrics, trades = simulate_portfolio(
+            candidates,
+            prices,
+            starting_capital,
+            float(variant["threshold"]),
+            max_positions=max_positions,
+            max_position_fraction=max_position_fraction,
+            max_drawdown_fraction=max_drawdown_fraction,
+        )
+        metrics["selected_hyperparameters"] = variant.get(
+            "selected_hyperparameters"
+        )
+        portfolio_by_variant[name] = metrics
+        all_trades.extend(
+            [{"model_variant": name, **trade} for trade in trades]
+        )
     benchmark = benchmark_buy_and_hold(
         prices["NIFTYBEES"], starting_capital
     )
     return {
         "starting_capital": float(starting_capital),
         "test_period": list(TEST_SPLIT),
-        "portfolio": metrics,
+        "portfolio_by_variant": portfolio_by_variant,
+        "portfolio": portfolio_by_variant.get("pattern_plus_context"),
         "niftybees_buy_and_hold": benchmark,
         "model_paper_eligible": bool(artifact.get("paper_eligible", False)),
         "simulation_ignores_paper_eligibility": True,
@@ -374,7 +391,7 @@ def run_evaluation(
             "Taxes, market impact, liquidity limits, and exchange holidays are not modeled.",
             "Candidate signals are evaluated here even though the model is not approved for paper or live orders.",
         ],
-    }, trades
+    }, all_trades
 
 
 def main() -> None:
@@ -398,13 +415,17 @@ def main() -> None:
     args.trades.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
     pd.DataFrame(trades).to_csv(args.trades, index=False)
+    for variant, metrics in report["portfolio_by_variant"].items():
+        logger.info(
+            "%s: end INR %s (net INR %s), %d trades",
+            variant,
+            f"{metrics['ending_equity']:,.0f}",
+            f"{metrics['net_profit']:+,.0f}",
+            metrics["executed_trades"],
+        )
     logger.info(
-        "INR %s replay: final INR %s (net INR %s), NIFTYBEES INR %s, %d trades",
-        f"{report['starting_capital']:,.0f}",
-        f"{report['portfolio']['ending_equity']:,.0f}",
-        f"{report['portfolio']['net_profit']:+,.0f}",
+        "NIFTYBEES buy-and-hold: end INR %s",
         f"{report['niftybees_buy_and_hold']['ending_equity']:,.0f}",
-        report["portfolio"]["executed_trades"],
     )
     logger.info("Saved portfolio report and trades: %s, %s", args.report, args.trades)
 
