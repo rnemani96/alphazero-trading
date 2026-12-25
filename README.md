@@ -73,7 +73,15 @@ To scan the latest completed daily bars with ₹100,000 of **paper** capital:
 
 This uses Yahoo Finance daily data (which may be delayed), excludes an unfinished current-session candle, and records hypothetical sizing only. It never submits broker orders; the current model remains gated to HOLD.
 
-For a persistent 90-day **shadow** test of the held-out sector symbols, start the daily runner after the model artifact has been trained:
+For minute-by-minute live-feed **paper trading**, configure a running OpenAlgo data bridge and `OPENALGO_API_KEY` / `OPENALGO_URL` in the process environment, then start before the next NSE session:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_intraday_online_paper.py --capital 100000 --days 90 --loop
+```
+
+This runner uses fresh one-minute candles only; it has no Yahoo fallback and blocks decisions when bars are missing or over three minutes stale. It does not submit broker orders. The existing daily model is used only to select the sector-held-out ticker universe; a separate SGD model warms up on the first 500 matured live minute outcomes and then updates once with each newly matured batch, never by replaying the old training set every minute. It compares a frozen warm-up model and the online challenger in separate ₹1,00,000 shadow books against a ₹1,00,000 NIFTYBEES buy-and-hold benchmark. Candidate entries are simulated using a fresh OpenAlgo LTP quote after the signal, held for five completed minute bars, and charged 0.30% round-trip modeled costs; each model book has a five-position limit, 10% per-position cap, and 10% drawdown halt. Quote snapshots and modeled costs are not guaranteed execution prices. The loop writes minute decisions/outcomes to `data\paper\intraday_online_events.jsonl` and daily reports to `data\paper\intraday_reports`. No holiday calendar is checked. On the first run it seeds timestamps from recent history without scoring those old bars; start it before the market session. The three-month run cannot guarantee profit, and the model must remain paper-only unless prospective results justify a separate review.
+
+The following is a **daily-bar alternative**, not the minute-by-minute runner:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_candlestick_forward_paper.py --capital 100000 --days 90 --loop
