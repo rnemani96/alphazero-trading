@@ -18,7 +18,7 @@ KPI: Regime accuracy > 75% vs actual market (measured by LENS weekly)
 
 Output: single string, one of the 4 regimes above.
 The output is consumed by:
-  - TITAN  (selects which of 45 strategies to run)
+  - TITAN  (runs timeframe-eligible registered strategies)
   - GUARDIAN (RISK_OFF blocks all new entries)
   - ORACLE  (regime_hint cross-check)
   - main.py  (written to status.json → dashboard)

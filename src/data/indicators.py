@@ -13,7 +13,7 @@ All agents (TITAN, MultiTimeframe, IntradayRegime, etc.) must call this
 module instead of computing indicators inline.  This guarantees that a
 15-period RSI in the live system is IDENTICAL to the one used in backtests.
 
-Supported indicators (aligned with the 45 strategies in MasterPlan):
+Supported indicators (used by the registered TITAN strategy rules):
   Trend      : EMA, DEMA, TEMA, HMA, Supertrend, Ichimoku, Parabolic SAR,
                 Donchian Channel, Linear Regression Slope, Aroon, VWAP Band
   Momentum   : MACD, RSI, Stochastic, CCI, Williams %R, ADX/DI, MFI

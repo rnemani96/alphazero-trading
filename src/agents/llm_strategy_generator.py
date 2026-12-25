@@ -1,18 +1,9 @@
-"""
-AlphaZero Capital v17 - LLM-Powered Strategy Generator
-Auto-discovers new trading strategies based on market conditions
+"""Propose candidate trading rules; live registration and promotion stay manual."""
 
-GAME-CHANGING: System evolves and learns new patterns autonomously!
-Expected Impact: +5-10% annual returns from discovered inefficiencies
-"""
-
-from openai import OpenAI
 import json
-import os
 from datetime import datetime
 from typing import Dict, List
 import logging
-import pandas as pd
 import numpy as np
 
 logger = logging.getLogger(__name__)
@@ -20,21 +11,13 @@ logger = logging.getLogger(__name__)
 
 class StrategyGenerator:
     """
-    LLM-Powered Strategy Discovery Engine (OpenRouter backend)
+    LLM-assisted strategy proposal engine (OpenRouter backend)
 
     HOW IT WORKS:
     1. Analyzes recent market data and performance
-    2. LLM proposes NEW strategy based on patterns it sees
-    3. Auto-generates Python code for strategy
-    4. Backtests strategy on historical data
-    5. If successful (Sharpe > 1.5), adds to TITAN
-    6. System gets smarter over time!
-
-    Real Example:
-    Input: "Bank stocks rallying after RBI rate decisions"
-    LLM discovers: "Post-RBI Momentum" strategy
-    Backtest: Sharpe 2.1, Win Rate 68%
-    → Auto-added to trading system! 🎉
+    2. LLM proposes a testable strategy specification
+    3. A configured real-data backtester may evaluate the proposal
+    4. Any live implementation requires separate review and registration
     """
 
     def __init__(self, event_bus, config):
@@ -49,7 +32,7 @@ class StrategyGenerator:
         self.client = self.llm.client
         self.model = self.llm.model
 
-        # Backtester - if not provided in config, use a dummy or simulate
+        # Optional real-data adapter; without it, proposals remain untested.
         self.backtester = config.get("backtester")
 
         # State
@@ -121,8 +104,13 @@ class StrategyGenerator:
             strategy['backtest_results'] = backtest_results
             
             # Evaluate if it's good
-            is_successful = self._evaluate_strategy(backtest_results)
+            is_successful = (
+                backtest_results.get('available', True)
+                and self._evaluate_strategy(backtest_results)
+            )
             strategy['successful'] = is_successful
+            if not backtest_results.get('available', True):
+                strategy['status'] = 'NOT_BACKTESTED'
             
             # Store
             self.discovered_strategies.append(strategy)
@@ -315,62 +303,26 @@ def {strategy['name'].lower().replace(' ', '_').replace('-', '_')}(data, positio
     
     def _backtest_strategy(self, strategy: Dict) -> Dict:
         """
-        Backtest the strategy
-        
-        In production: Use real backtester with historical data
-        For demo: Simulate results
+        Run only through an explicitly configured real-data backtester.
         """
-        
-        logger.info(f"Backtesting {strategy['name']}...")
-        
-        # Simulate backtest results (in production, use real backtester)
-        # This would actually run the strategy on historical data
-        
-        # For demo, generate plausible results
-        np.random.seed(hash(strategy['name']) % 2**32)
-        
-        num_trades = np.random.randint(20, 100)
-        win_rate = np.random.uniform(0.50, 0.75)
-        
-        # Generate trade P&Ls
-        trades = []
-        for _ in range(num_trades):
-            if np.random.random() < win_rate:
-                # Winning trade
-                pnl = np.random.uniform(500, 3000)
-            else:
-                # Losing trade
-                pnl = -np.random.uniform(300, 1500)
-            
-            trades.append(pnl)
-        
-        trades = np.array(trades)
-        
-        # Calculate metrics
-        total_pnl = trades.sum()
-        avg_pnl = trades.mean()
-        std_pnl = trades.std()
-        sharpe = (avg_pnl / std_pnl) * np.sqrt(252) if std_pnl > 0 else 0
-        
-        max_drawdown = self._calculate_max_drawdown(trades)
-        
-        winning_trades = trades[trades > 0]
-        losing_trades = trades[trades < 0]
-        
-        profit_factor = abs(winning_trades.sum() / losing_trades.sum()) if len(losing_trades) > 0 else 0
-        
-        results = {
-            'num_trades': num_trades,
-            'win_rate': win_rate,
-            'total_pnl': total_pnl,
-            'avg_pnl': avg_pnl,
-            'sharpe': sharpe,
-            'max_drawdown': max_drawdown,
-            'profit_factor': profit_factor,
-            'avg_winner': winning_trades.mean() if len(winning_trades) > 0 else 0,
-            'avg_loser': losing_trades.mean() if len(losing_trades) > 0 else 0
-        }
-        
+        runner = getattr(self.backtester, "backtest_strategy", None)
+        if not callable(runner):
+            logger.warning(
+                "No real-data backtest adapter configured for %s; results are unavailable",
+                strategy.get("name", "unnamed strategy"),
+            )
+            return {
+                "available": False,
+                "status": "NOT_BACKTESTED",
+                "reason": "A real-data backtester with backtest_strategy(strategy) is required.",
+            }
+
+        results = runner(strategy)
+        if not isinstance(results, dict):
+            raise TypeError("backtest_strategy(strategy) must return a results dictionary")
+        if results.get("available") is False:
+            return results
+        results.setdefault("available", True)
         return results
     
     def _calculate_max_drawdown(self, pnls: np.array) -> float:
@@ -392,6 +344,10 @@ def {strategy['name'].lower().replace(' ', '_').replace('-', '_')}(data, positio
         - Min 20 trades
         """
         
+        required = {'sharpe', 'win_rate', 'profit_factor', 'num_trades'}
+        if not required.issubset(results):
+            return False
+
         sharpe_ok = results['sharpe'] > 1.5
         win_rate_ok = results['win_rate'] > 0.55
         profit_factor_ok = results['profit_factor'] > 1.3
@@ -435,13 +391,13 @@ def {strategy['name'].lower().replace(' ', '_').replace('-', '_')}(data, positio
         successful = [s for s in discovered if s.get('successful')]
         
         logger.info(f"\n{'='*80}")
-        logger.info(f"AUTO-DISCOVERY COMPLETE:")
+        logger.info("AUTO-DISCOVERY COMPLETE:")
         logger.info(f"  Strategies Tested: {len(discovered)}")
         logger.info(f"  Successful: {len(successful)}")
         logger.info(f"  Success Rate: {len(successful)/len(discovered):.1%}")
         
         if successful:
-            logger.info(f"\n🎉 SUCCESSFUL STRATEGIES:")
+            logger.info("\n🎉 SUCCESSFUL STRATEGIES:")
             for s in successful:
                 results = s['backtest_results']
                 logger.info(
@@ -488,16 +444,7 @@ def {strategy['name'].lower().replace(' ', '_').replace('-', '_')}(data, positio
 
 # Example usage
 if __name__ == "__main__":
-    
-    api_key = os.getenv('ANTHROPIC_API_KEY')
-    
-    # Mock backtester (in production, use real one)
-    class MockBacktester:
-        pass
-    
-    generator = StrategyGenerator(api_key, MockBacktester())
-    
-    # Sample market context
+    generator = StrategyGenerator(event_bus=None, config={"LLM_PROVIDER": "auto"})
     market_context = {
         'recent_trends': 'Bank stocks rallying after RBI rate cuts',
         'volatility': 'Moderate (VIX: 15)',
@@ -514,49 +461,23 @@ if __name__ == "__main__":
             'event_reactions': 'Strong momentum after RBI'
         }
     }
-    
-    print("\n" + "="*80)
-    print("LLM-POWERED STRATEGY DISCOVERY - DEMO")
-    print("="*80)
-    
-    # Discover a new strategy
     strategy = generator.discover_strategy(
         market_context=market_context,
         recent_performance=recent_performance,
         regime='TRENDING'
     )
-    
-    # Print results
-    print(f"\n🧠 DISCOVERED STRATEGY:")
-    print(f"Name: {strategy['name']}")
-    print(f"Description: {strategy['description']}")
-    print(f"\nHypothesis: {strategy['hypothesis']}")
-    print(f"Market Edge: {strategy['market_edge']}")
-    
-    print(f"\n📋 ENTRY CONDITIONS:")
-    for i, cond in enumerate(strategy['entry_conditions'], 1):
-        print(f"  {i}. {cond}")
-    
-    print(f"\n📋 EXIT CONDITIONS:")
-    for i, cond in enumerate(strategy['exit_conditions'], 1):
-        print(f"  {i}. {cond}")
-    
-    print(f"\n📊 BACKTEST RESULTS:")
-    results = strategy['backtest_results']
-    print(f"  Trades: {results['num_trades']}")
-    print(f"  Win Rate: {results['win_rate']:.1%}")
-    print(f"  Sharpe Ratio: {results['sharpe']:.2f}")
-    print(f"  Profit Factor: {results['profit_factor']:.2f}")
-    print(f"  Total P&L: ₹{results['total_pnl']:,.0f}")
-    print(f"  Max Drawdown: ₹{results['max_drawdown']:,.0f}")
-    
-    if strategy['successful']:
-        print(f"\n✅ STRATEGY PASSED ALL CRITERIA!")
-        print(f"   → Ready to add to TITAN! 🎉")
+    if strategy.get("error"):
+        raise SystemExit(strategy["error"])
+    results = strategy.get("backtest_results", {})
+    print(f"Candidate: {strategy['name']}")
+    if not results.get("available"):
+        print(f"Status: NOT_BACKTESTED ({results.get('reason', 'No real-data adapter configured')})")
     else:
-        print(f"\n⚠️ Strategy didn't meet criteria")
-        print(f"   → Needs improvement or different market conditions")
-    
-    print("\n" + "="*80)
-    print("System can discover new strategies AUTOMATICALLY! 🚀")
-    print("="*80)
+        print(
+            "Screening metrics: "
+            f"trades={results.get('num_trades', 0)}, "
+            f"win_rate={results.get('win_rate', 0):.1%}, "
+            f"Sharpe={results.get('sharpe', 0):.2f}, "
+            f"profit_factor={results.get('profit_factor', 0):.2f}"
+        )
+    print("Generated proposals require independent validation and manual registration.")

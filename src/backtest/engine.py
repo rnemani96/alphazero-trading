@@ -4,8 +4,8 @@ src/backtest/engine.py  —  AlphaZero Capital
 Full Backtesting Engine — Phase 7
 
 Features:
-  - Run all 5 benchmark strategies on historical NSE data
-  - Walk-forward validation (6-month train / 1-month test windows)
+  - Run registered benchmark rules on historical NSE data
+  - Rolling test-window metrics (no strategy training or optimization)
   - Full metrics: Sharpe, Sortino, Max DD, Win Rate, Profit Factor, CAGR
   - Strategy ranking leaderboard
   - Slippage + commission model
@@ -34,7 +34,7 @@ import pandas as pd
 
 from ..utils.stats import (
     sharpe, sortino, max_drawdown_from_returns,
-    win_rate, profit_factor, full_metrics, cagr
+    cagr,
 )
 
 logger = logging.getLogger("Backtest")
@@ -45,144 +45,21 @@ _LOG_DIR.mkdir(exist_ok=True)
 _RESULT_FILE = str(_LOG_DIR / "backtest_results.json")
 
 
-# ── Indicator helpers (no external deps) ─────────────────────────────────────
-
-def _ema(s: pd.Series, n: int) -> pd.Series:
-    return s.ewm(span=n, adjust=False).mean()
-
-def _rsi(close: pd.Series, n: int = 14) -> pd.Series:
-    d    = close.diff()
-    gain = d.clip(lower=0).rolling(n).mean()
-    loss = (-d.clip(upper=0)).rolling(n).mean()
-    rs   = gain / (loss + 1e-9)
-    return 100 - 100 / (1 + rs)
-
+# ── Indicator helpers ────────────────────────────────────────────────────────
 def _atr(df: pd.DataFrame, n: int = 14) -> pd.Series:
     h, l, c = df['high'], df['low'], df['close']
     tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
     return tr.ewm(span=n, adjust=False).mean()
 
-def _macd(close: pd.Series):
-    e12 = _ema(close, 12); e26 = _ema(close, 26)
-    m   = e12 - e26
-    sig = _ema(m, 9)
-    return m, sig, m - sig
-
-def _bb(close: pd.Series, n: int = 20, std_dev: float = 2.0):
-    mid = close.rolling(n).mean()
-    std = close.rolling(n).std()
-    return mid + std_dev * std, mid, mid - std_dev * std
-
-def _vwap(df: pd.DataFrame) -> pd.Series:
-    tp  = (df['high'] + df['low'] + df['close']) / 3
-    vol = df.get('volume', pd.Series(1, index=df.index))
-    return (tp * vol).rolling(20).sum() / (vol.rolling(20).sum() + 1e-9)
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# STRATEGY DEFINITIONS
-# Each strategy: generate(df) → pd.Series of +1 / -1 / 0
-# ══════════════════════════════════════════════════════════════════════════════
-
 class _Strategy:
-    name: str = "Base"
-    category: str = "General"
+    def __init__(self, strategy_id: str, name: str, category: str, timeframe: str):
+        self.strategy_id = strategy_id
+        self.name = name
+        self.category = category
+        self.timeframe = timeframe
 
-    def generate(self, df: pd.DataFrame) -> pd.Series:
-        raise NotImplementedError
-
-    def __str__(self): return self.name
-
-
-class EMACrossStrategy(_Strategy):
-    name     = "EMA_Cross_20_50"
-    category = "Trend"
-    def generate(self, df):
-        e20 = _ema(df['close'], 20); e50 = _ema(df['close'], 50)
-        sig = pd.Series(0, index=df.index)
-        sig[(e20 > e50) & (e20.shift() <= e50.shift())] =  1
-        sig[(e20 < e50) & (e20.shift() >= e50.shift())] = -1
-        return sig
-
-
-class RSIStrategy(_Strategy):
-    name     = "RSI_Reversal"
-    category = "Mean Reversion"
-    def generate(self, df):
-        rsi = _rsi(df['close'])
-        sig = pd.Series(0, index=df.index)
-        sig[rsi < 30] =  1
-        sig[rsi > 70] = -1
-        return sig
-
-
-class MACDStrategy(_Strategy):
-    name     = "MACD_Momentum"
-    category = "Trend"
-    def generate(self, df):
-        m, s, h = _macd(df['close'])
-        sig = pd.Series(0, index=df.index)
-        sig[(h > 0) & (h.shift() <= 0)] =  1
-        sig[(h < 0) & (h.shift() >= 0)] = -1
-        return sig
-
-
-class VWAPStrategy(_Strategy):
-    name     = "VWAP_Cross"
-    category = "VWAP"
-    def generate(self, df):
-        vwap = _vwap(df)
-        sig  = pd.Series(0, index=df.index)
-        sig[df['close'] > vwap * 1.005] =  1
-        sig[df['close'] < vwap * 0.995] = -1
-        return sig
-
-
-class BBBounceStrategy(_Strategy):
-    name     = "BB_Bounce"
-    category = "Mean Reversion"
-    def generate(self, df):
-        up, _, lo = _bb(df['close'])
-        sig = pd.Series(0, index=df.index)
-        sig[df['close'] < lo] =  1
-        sig[df['close'] > up] = -1
-        return sig
-
-
-class ORBStrategy(_Strategy):
-    """Opening Range Breakout — uses first 4 bars as the range."""
-    name     = "ORB_Breakout"
-    category = "Breakout"
-    def generate(self, df):
-        orb_high = df['high'].iloc[:4].max() if len(df) >= 4 else df['high'].iloc[0]
-        orb_low  = df['low'].iloc[:4].min()  if len(df) >= 4 else df['low'].iloc[0]
-        sig      = pd.Series(0, index=df.index)
-        sig[df['close'] > orb_high * 1.002] =  1
-        sig[df['close'] < orb_low  * 0.998] = -1
-        return sig
-
-
-class SupertrendStrategy(_Strategy):
-    name     = "Supertrend"
-    category = "Trend"
-    def generate(self, df):
-        atr    = _atr(df)
-        mid    = (df['high'] + df['low']) / 2
-        upper  = mid + 3.0 * atr
-        lower  = mid - 3.0 * atr
-        trend  = pd.Series(1, index=df.index)
-        for i in range(1, len(df)):
-            if df['close'].iloc[i] > upper.iloc[i - 1]:
-                trend.iloc[i] =  1
-            elif df['close'].iloc[i] < lower.iloc[i - 1]:
-                trend.iloc[i] = -1
-            else:
-                trend.iloc[i] = trend.iloc[i - 1]
-        # Signal on trend change
-        sig = pd.Series(0, index=df.index)
-        sig[trend.diff() > 0] =  1
-        sig[trend.diff() < 0] = -1
-        return sig
+    def __str__(self):
+        return self.name
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -195,16 +72,6 @@ class BacktestEngine:
     produces a ranked performance report.
     """
 
-    STRATEGIES: List[_Strategy] = [
-        EMACrossStrategy(),
-        RSIStrategy(),
-        MACDStrategy(),
-        VWAPStrategy(),
-        BBBounceStrategy(),
-        ORBStrategy(),
-        SupertrendStrategy(),
-    ]
-
     def __init__(
         self,
         initial_capital: float = 1_000_000.0,
@@ -214,6 +81,77 @@ class BacktestEngine:
         self.initial_capital = initial_capital
         self.commission      = commission
         self.slippage_bps    = slippage_bps
+        from ..titan import TitanStrategyEngine
+
+        self.titan_engine = TitanStrategyEngine()
+        self.STRATEGIES = [
+            _Strategy(strategy_id, name, category, timeframe)
+            for strategy_id, name, category, timeframe, _fn in self.titan_engine.strategies
+        ]
+
+    @staticmethod
+    def _timeframe_for_interval(interval: str) -> Optional[str]:
+        normalized = str(interval).strip().lower()
+        return {
+            "1d": "1D",
+            "1day": "1D",
+            "5m": "5m",
+            "5min": "5m",
+            "15m": "15m",
+            "15min": "15m",
+        }.get(normalized)
+
+    def _strategies_for_interval(self, interval: str) -> List[_Strategy]:
+        timeframe = self._timeframe_for_interval(interval)
+        if timeframe is None:
+            return []
+        return [
+            strategy for strategy in self.STRATEGIES
+            if timeframe in strategy.timeframe.split("+")
+        ]
+
+    def _build_signal_history(
+        self,
+        data_map: Dict[str, pd.DataFrame],
+        timeframe: str,
+    ) -> Tuple[Dict[str, pd.DataFrame], Dict[str, Dict[str, pd.Series]]]:
+        """Evaluate the same registered TITAN rules causally over each bar."""
+        prepared_data: Dict[str, pd.DataFrame] = {}
+        signal_history: Dict[str, Dict[str, pd.Series]] = {}
+        eligible = self._strategies_for_interval(timeframe)
+
+        for symbol, raw_frame in data_map.items():
+            frame = self.titan_engine.prepare_frame(raw_frame)
+            prepared_data[symbol] = frame
+            histories = {
+                strategy.strategy_id: pd.Series(0, index=frame.index, dtype=int)
+                for strategy in eligible
+            }
+            signal_history[symbol] = histories
+            if len(frame) < 5 or not histories:
+                continue
+
+            indicators = self.titan_engine._compute_base(frame, symbol=symbol)
+            for index in range(4, len(frame)):
+                prefix_indicators = {
+                    key: (
+                        values[:index + 1]
+                        if hasattr(values, "__len__") and len(values) == len(frame)
+                        else values
+                    )
+                    for key, values in indicators.items()
+                }
+                for strategy_id, signal in self.titan_engine._compute_entries(
+                    frame.iloc[:index + 1],
+                    prefix_indicators,
+                    symbol,
+                    "TRENDING",
+                    self._timeframe_for_interval(timeframe),
+                ):
+                    if strategy_id in histories:
+                        histories[strategy_id].iat[index] = signal.signal
+
+        return prepared_data, signal_history
 
     def run_stress_test(self, symbols: List[str], data_map: Dict[str, Any]):
         """Requirement #2.2: Parallel nightly stress-test to re-rank weights."""
@@ -283,11 +221,18 @@ class BacktestEngine:
             logger.warning("Backtest: no data loaded — aborting")
             return {}
 
+        strategies = self._strategies_for_interval(interval)
+        timeframe = self._timeframe_for_interval(interval)
+        if not strategies or timeframe is None:
+            logger.warning("Backtest: no registered TITAN rules for interval %s", interval)
+            return {}
+
+        data_map, signal_history = self._build_signal_history(data_map, timeframe)
         results: Dict[str, Dict] = {}
 
-        for strat in self.STRATEGIES:
+        for strat in strategies:
             try:
-                res = self._run_strategy(strat, data_map)
+                res = self._run_strategy(strat, data_map, signal_history)
                 results[strat.name] = res
                 logger.info("  %-30s WR=%.1f%% Sharpe=%.2f DD=%.1f%% PF=%.2f trades=%d",
                             strat.name, res['win_rate']*100, res['sharpe'],
@@ -298,7 +243,7 @@ class BacktestEngine:
         # Walk-forward layer
         wf_results: Dict[str, Dict] = {}
         if walk_forward:
-            wf_results = self._walk_forward(symbols, interval)
+            wf_results = self._walk_forward(symbols, interval, strategies=strategies)
 
         # Merge and rank
         ranked = sorted(
@@ -334,35 +279,50 @@ class BacktestEngine:
         self,
         symbols:       List[str],
         interval:      str,
-        train_months:  int = 6,
         test_months:   int = 1,
         windows:       int = 12,
+        strategies:    Optional[List[_Strategy]] = None,
     ) -> Dict[str, Any]:
         """
-        Rolling out-of-sample validation.
-        Trains on in-sample window, tests on OOS window.
+        Measure raw strategy returns over successive trailing test windows.
+        This does not train or optimize strategies.
         Returns per-strategy OOS metrics.
         """
-        wf_out: Dict[str, List[Dict]] = {s.name: [] for s in self.STRATEGIES}
+        strategies = strategies or self._strategies_for_interval(interval)
+        timeframe = self._timeframe_for_interval(interval)
+        if not strategies or timeframe is None:
+            return {}
+        wf_out: Dict[str, List[Dict]] = {s.name: [] for s in strategies}
         now = datetime.now()
 
         for w in range(windows):
-            test_end   = now - timedelta(days=30 * w)
+            test_end   = (now - timedelta(days=30 * w)).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
             test_start = test_end - timedelta(days=30 * test_months)
-            ts = test_start.strftime('%Y-%m-%d')
+            warmup_days = 400 if timeframe == "1D" else 30
+            data_start = test_start - timedelta(days=warmup_days)
+            ts = data_start.strftime('%Y-%m-%d')
             te = test_end.strftime('%Y-%m-%d')
 
             oos_data = self._load_data(symbols, ts, te, interval)
             if not oos_data:
                 continue
+            oos_data, signal_history = self._build_signal_history(oos_data, timeframe)
 
-            for strat in self.STRATEGIES:
+            for strat in strategies:
                 try:
-                    r = self._run_strategy(strat, oos_data)
-                    r['window'] = f"W{w+1}_{ts[:7]}"
+                    r = self._run_strategy(
+                        strat,
+                        oos_data,
+                        signal_history,
+                        test_start=test_start,
+                        test_end=test_end,
+                    )
+                    r['window'] = f"W{w+1}_{test_start.strftime('%Y-%m')}"
                     wf_out[strat.name].append(r)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Walk-forward %s failed: %s", strat.name, exc)
 
         # Aggregate per strategy
         agg: Dict[str, Dict] = {}
@@ -387,6 +347,9 @@ class BacktestEngine:
         self,
         strategy: _Strategy,
         data_map: Dict[str, pd.DataFrame],
+        signal_history: Dict[str, Dict[str, pd.Series]],
+        test_start: Optional[datetime] = None,
+        test_end: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """Simulate strategy across all symbols and aggregate."""
         all_returns: List[float] = []
@@ -398,8 +361,18 @@ class BacktestEngine:
             if len(df) < 50:
                 continue
             try:
-                sigs  = strategy.generate(df)
-                rets  = self._simulate_trades(df, sigs)
+                sigs = signal_history.get(sym, {}).get(strategy.strategy_id)
+                if sigs is None:
+                    continue
+                start_index = 0
+                end_index = len(df)
+                if test_start is not None:
+                    start_index = int(df.index.searchsorted(pd.Timestamp(test_start), side="left"))
+                if test_end is not None:
+                    end_index = int(df.index.searchsorted(pd.Timestamp(test_end), side="left"))
+                if start_index >= end_index:
+                    continue
+                rets = self._simulate_trades(df, sigs, start_index, end_index)
                 all_returns.extend(rets)
                 for r in rets:
                     total_trades += 1
@@ -440,36 +413,76 @@ class BacktestEngine:
             'category':      strategy.category,
         }
 
-    def _simulate_trades(self, df: pd.DataFrame, signals: pd.Series) -> List[float]:
+    def _simulate_trades(
+        self,
+        df: pd.DataFrame,
+        signals: pd.Series,
+        start_index: int = 0,
+        end_index: Optional[int] = None,
+    ) -> List[float]:
         """
-        Long-only simulation: enter on BUY signal, exit on SELL or stop/target.
-        Uses ATR-based SL (1.5×ATR) and 3:1 R:R target.
-        Applies commission and slippage.
+        Long-only simulation with next-open entries/exits and OHLC stop/target fills.
+        If a bar touches both stop and target, assume the stop filled first.
         """
+        end_index = len(df) if end_index is None else min(end_index, len(df))
+        start_index = max(start_index, 0)
+        if start_index >= end_index:
+            return []
+
         atr_vals   = _atr(df).fillna(0)
-        close      = df['close']
         returns    = []
         in_trade   = False
         entry_p    = stop = target = 0.0
 
         cost = self.commission + self.slippage_bps / 10_000
 
-        for i in range(len(df)):
-            c   = float(close.iloc[i])
-            atr = float(atr_vals.iloc[i])
-            sig = int(signals.iloc[i])
+        for i in range(start_index, end_index):
+            open_p = float(df['open'].iloc[i])
+            high   = float(df['high'].iloc[i])
+            low    = float(df['low'].iloc[i])
+            close  = float(df['close'].iloc[i])
+            closed_this_bar = False
 
             if in_trade:
-                if c <= stop or c >= target or sig == -1:
-                    pnl = (c - entry_p) / entry_p - cost * 2
-                    returns.append(round(pnl, 6))
-                    in_trade = False
+                exit_p = None
+                if open_p <= stop:
+                    exit_p = open_p
+                elif open_p >= target:
+                    exit_p = target
+                elif low <= stop:
+                    exit_p = stop
+                elif high >= target:
+                    exit_p = target
+                elif i > 0 and int(signals.iloc[i - 1]) == -1:
+                    exit_p = open_p
+                elif i == end_index - 1:
+                    exit_p = close
 
-            if not in_trade and sig == 1 and atr > 0:
-                entry_p  = c * (1 + cost)   # buy slightly above (slippage)
-                stop     = entry_p - 1.5 * atr
-                target   = entry_p + 3.0 * atr
-                in_trade = True
+                if exit_p is not None:
+                    net_return = (exit_p * (1 - cost)) / (entry_p * (1 + cost)) - 1
+                    returns.append(round(net_return, 6))
+                    in_trade = False
+                    closed_this_bar = True
+
+            if not in_trade and not closed_this_bar and i > 0 and i < end_index - 1 and int(signals.iloc[i - 1]) == 1:
+                atr = float(atr_vals.iloc[i - 1])
+                if np.isfinite(open_p) and open_p > 0 and np.isfinite(atr) and atr > 0:
+                    entry_p = open_p
+                    stop = entry_p - 1.5 * atr
+                    target = entry_p + 3.0 * atr
+                    in_trade = True
+
+                    # The entry bar's high/low occur after the next-open fill.
+                    if low <= stop:
+                        exit_p = stop
+                    elif high >= target:
+                        exit_p = target
+                    else:
+                        exit_p = None
+                    if exit_p is not None:
+                        net_return = (exit_p * (1 - cost)) / (entry_p * (1 + cost)) - 1
+                        returns.append(round(net_return, 6))
+                        in_trade = False
 
         return returns
 
@@ -488,45 +501,84 @@ class BacktestEngine:
         try:
             from src.data.fetch import DataFetcher
             fetcher = DataFetcher({})
+            fetch_interval = {
+                "1d": "1day", "5m": "5min", "15m": "15min",
+            }.get(interval.lower(), interval)
             for sym in symbols:
                 try:
-                    df = fetcher.get_ohlcv(sym, interval=interval, bars=600)
+                    df = fetcher.get_ohlcv(sym, interval=fetch_interval, bars=600)
                     if df:
                         frame = pd.DataFrame(df)
                         frame.columns = [c.lower() for c in frame.columns]
+                        frame = self._filter_date_range(frame, start, end)
                         if 'close' in frame.columns and len(frame) >= 30:
                             data_map[sym] = frame
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("DataFetcher history failed for %s: %s", sym, exc)
         except ImportError:
             pass
 
-        # yfinance fallback
-        if not data_map:
+        # yfinance fills missing symbols and supplies dates not present in the
+        # DataFetcher rolling cache.
+        missing_symbols = [sym for sym in symbols if sym not in data_map]
+        if missing_symbols:
             try:
                 import yfinance as yf
-                for sym in symbols:
+                for sym in missing_symbols:
                     try:
-                        df = yf.download(f"{sym}.NS", start=start, end=end,
+                        ticker = sym if sym.endswith(".NS") or sym.startswith("^") else f"{sym}.NS"
+                        df = yf.download(ticker, start=start, end=end,
                                          interval=interval, auto_adjust=True,
                                          progress=False)
                         if isinstance(df.columns, pd.MultiIndex):
                             df.columns = df.columns.get_level_values(0)
                         df.columns = [c.lower() for c in df.columns]
+                        df = self._filter_date_range(df, start, end)
                         if 'close' in df.columns and len(df) >= 30:
                             data_map[sym] = df.dropna(subset=['close'])
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("yfinance history failed for %s: %s", sym, exc)
             except ImportError:
                 pass
 
         logger.info("Backtest data: %d / %d symbols loaded", len(data_map), len(symbols))
         return data_map
 
-    # ── Gate check (paper→live readiness) ────────────────────────────────────
+    @staticmethod
+    def _filter_date_range(
+        frame: pd.DataFrame,
+        start: str,
+        end: str,
+    ) -> pd.DataFrame:
+        """Filter dated OHLCV rows to [start, end); reject undated responses."""
+        if frame.empty:
+            return frame
+
+        date_column = next(
+            (column for column in ("timestamp", "datetime", "date") if column in frame.columns),
+            None,
+        )
+        if date_column is not None:
+            dates = pd.to_datetime(frame.pop(date_column), errors="coerce", utc=True)
+            frame = frame.copy()
+            frame.index = dates.dt.tz_localize(None)
+        elif isinstance(frame.index, pd.DatetimeIndex):
+            frame = frame.copy()
+            if frame.index.tz is not None:
+                frame.index = frame.index.tz_localize(None)
+        else:
+            return frame.iloc[0:0]
+
+        start_date = pd.Timestamp(start)
+        end_date = pd.Timestamp(end)
+        valid_dates = ~frame.index.isna()
+        frame = frame.loc[valid_dates]
+        return frame.loc[(frame.index >= start_date) & (frame.index < end_date)]
+
+    # ── Diagnostic metric thresholds ──────────────────────────────────────────
 
     def _gate_check(self, best: Dict) -> Dict[str, Any]:
-        """Check if the best strategy meets paper→live transition gates."""
+        """Report metric thresholds; these trade-level stats are not live approval."""
         wr   = best.get('win_rate', 0)
         pf   = best.get('profit_factor', 0)
         dd   = best.get('max_drawdown', 1)
@@ -587,7 +639,7 @@ if __name__ == '__main__':
               f"MaxDD={r['max_drawdown']*100:.1f}%  "
               f"Trades={r['total_trades']}")
     gates = results.get('gate_check', {})
-    print("\n  Paper→Live Gates:")
+    print("\n  Screening thresholds (not live approval):")
     for g, passed in gates.items():
         print(f"    {'✅' if passed else '❌'} {g}")
     print("=" * 70)

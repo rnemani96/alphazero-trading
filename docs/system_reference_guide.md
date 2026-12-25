@@ -12,8 +12,8 @@
 ## 2. Market Intelligence (Agents)
 | File | Agent | Key Methods |
 | :--- | :--- | :--- |
-| `src/agents/titan_agent.py` | **TITAN** | `generate_signals()`: Runs 45 strategies in parallel.<br>`_get_dynamic_thresholds()`: Adjusts confidence by regime.<br>`_process_symbol()`: Aggregates technical indicators. |
-| `src/titan.py` | **Strategy Engine** | `compute_all()`: The math behind all 45 strategies.<br>`_compute_base()`: Calculates EMAs, RSI, MACD, VWAP via NumPy. |
+| `src/agents/titan_agent.py` | **TITAN** | `generate_signals()`: Runs timeframe-eligible strategies.<br>`_get_dynamic_thresholds()`: Adjusts confidence by regime.<br>`_process_symbol()`: Aggregates technical indicators. |
+| `src/titan.py` | **Strategy Engine** | `compute_all()`: Runs registered strategies for the requested timeframe.<br>`_compute_base()`: Calculates EMAs, RSI, MACD, VWAP via NumPy. |
 | `src/agents/chief_agent.py` | **CHIEF** | `select_portfolio()`: Builds final portfolio from candidates.<br>`_sector_diversify()`: Ensures max 30% exposure per sector. |
 | `src/agents/sigma_agent.py` | **SIGMA** | `score_stocks()`: 8-factor scoring (Momentum, Vol, etc.).<br>`_calculate_score()`: Regime-weighted composite index. |
 | `src/agents/intraday_regime_agent.py` | **NEXUS** | `detect_regime()`: Classifies TRENDING / SIDEWAYS / VOLATILE.<br>`load_xgb_model()`: Loads XGBoost model for 75%+ accuracy. |

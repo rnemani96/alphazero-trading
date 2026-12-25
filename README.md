@@ -123,7 +123,7 @@ The system coordinates 20 specialized, decoupled agents communicating over an in
  │   & SIGNALS   │          │   & ORDERS    │        │  MANAGEMENT   │          │  & LEARNING   │
  ├───────────────┤          ├───────────────┤        ├───────────────┤          ├───────────────┤
  │ • ZEUS        │          │ • MERCURY     │        │ • GUARDIAN    │          │ • THOMPSON    │
- │ • TITAN (45s) │          │ • ORDER_FLOW  │        │ • SENTINEL    │          │ • KARMA (PPO) │
+ │ • TITAN (44 rules)│       │ • ORDER_FLOW  │        │ • SENTINEL    │          │ • KARMA (PPO) │
  │ • NEXUS       │          │ • TRAILING    │        │ • RECOVERY    │          │ • STRATEGY    │
  │ • HERMES      │          │ • OPENALGO    │        │ • CHARGE CALC │          │   GENERATOR   │
  │ • ORACLE      │          │               │        │ • DIVERSIFIER │          │ • MARKETPLACE │
@@ -224,11 +224,13 @@ docker compose up -d
 python main.py
 
 # Terminal 2: Dashboard API Backend
-python -m uvicorn dashboard.backend:app --host 127.0.0.1 --port 8000
+python -m uvicorn dashboard.backend:app --host 127.0.0.1 --port 8001
 
 # Terminal 3: React Dashboard UI (Optional)
 cd dashboard/alphazero-ui
 npm install
+npm run build  # FastAPI serves dashboard/frontend/dist at /
+# Or use the Vite dev server at http://localhost:3000
 npm run dev
 ```
 
@@ -236,9 +238,9 @@ npm run dev
 
 ## 🖥️ Live Dashboard
 
-AlphaZero includes a high-performance modern web dashboard:
-- **Backend API**: FastAPI (`http://localhost:8000`) with endpoints for live metrics, health, active positions, and trade logs.
-- **Frontend UI**: React + Vite (`http://localhost:5173`) featuring:
+AlphaZero includes a React dashboard served by FastAPI when its production bundle is built (the legacy dashboard is used if no bundle exists):
+- **Backend API and built UI**: FastAPI (`http://localhost:8001`) with endpoints for live metrics, health, active positions, and trade logs.
+- **Frontend development UI**: React + Vite (`http://localhost:3000`) featuring:
   - 📊 Real-time portfolio P&L & capital trajectory
   - 📈 Active positions with dynamic trailing stop levels
   - 🤖 Live agent swarm status and health monitoring

@@ -11,7 +11,7 @@ const G = {
   cyan:"#00d4ff", amber:"#ffaa00",
 };
 
-const BACKEND = "http://localhost:8001";
+const BACKEND = "";
 const VERSION = "v5.0.0";
 const AUTHOR  = "Rajesh Nemani";
 
@@ -48,6 +48,7 @@ function calcNetPnl(pos) {
 
 // ─── REGIME config ─────────────────────────────────────────────────────────
 const REGIME = {
+  NEUTRAL:  { color:G.textSec, icon:"·", label:"Neutral" },
   TRENDING: { color:G.green,  icon:"↑", label:"Trending" },
   SIDEWAYS: { color:G.yellow, icon:"↔", label:"Sideways" },
   VOLATILE: { color:G.red,    icon:"⚡", label:"Volatile" },
@@ -103,13 +104,10 @@ function indicators(candles) {
   const bbu=sma20.map((m,i)=>m+2*std20[i]);
   const bbl=sma20.map((m,i)=>m-2*std20[i]);
   const bbw=bbu.map((u,i)=>sma20[i]>0?(u-bbl[i])/sma20[i]:0);
-  const bbpb=c.map((ci,i)=>(bbu[i]-bbl[i])>0?(ci-bbl[i])/(bbu[i]-bbl[i]):0.5);
   const cumV=v.reduce((a,vi,i)=>{a.push((a[i-1]??0)+vi);return a;},[]);
   const cumPV=c.map((ci,i)=>ci*v[i]).reduce((a,pvi,i)=>{a.push((a[i-1]??0)+pvi);return a;},[]);
   const vwap=cumPV.map((pv,i)=>cumV[i]>0?pv/cumV[i]:c[i]);
-  const loK=14,sk=c.map((_,i)=>{if(i<loK-1)return 50;const sl=l.slice(i-loK+1,i+1),sh=h.slice(i-loK+1,i+1);const lo=Math.min(...sl),hi=Math.max(...sh);return hi===lo?50:(c[i]-lo)/(hi-lo)*100;});
-  const sd=Array.from(ema(sk,3));
-  return {c,h,l,v,n,e9,e20,e50,atr,rsi,macd,mh,adx,bbu,bbl,bbw,bbpb,vwap,sk,sd,sma20};
+  return {c,h,l,v,n,e9,e20,e50,atr,rsi,macd,mh,adx,bbu,bbl,bbw,vwap,sma20};
 }
 
 // ─── Candle patterns ────────────────────────────────────────────────────────
@@ -170,10 +168,10 @@ function computeVolumeAnalysis(candles) {
 }
 
 // ─── TITAN signals ───────────────────────────────────────────────────────────
-function titanSignals(candles, regime) {
+function titanSignals(candles) {
   const ind=indicators(candles);
   if(!ind) return [];
-  const {c,h,l,v,n,e9,e20,e50,atr,rsi,macd,mh,adx,bbu,bbl,bbw,bbpb,vwap,sk,sd}=ind;
+  const {c,h,l,n,e9,e20,e50,atr,rsi,macd,mh,adx,bbu,bbl,bbw,vwap}=ind;
   const i=n-1,p=n-2;
   const out=[];
   const push=(id,cat,sig,conf,reason)=>{if(sig!==0)out.push({id,category:cat,signal:sig,confidence:+conf.toFixed(2),reason});};
@@ -256,33 +254,6 @@ const DEFAULT_NSE_UNIVERSE = [
   {s:"ONGC",n:"ONGC",sec:"Energy",base:270},
 ];
 
-// ─── Demo news generator ──────────────────────────────────────────────────
-function generateDemoNews(picks) {
-  if(!picks?.length) return [];
-  const now=new Date();
-  const TEMPLATES=[
-    {sent:"BULLISH",score:0.72,src:"ET Markets",tmpl:(s,n)=>`${n} Q3 results beat estimates; PAT up 18% YoY — analysts raise target`},
-    {sent:"BULLISH",score:0.61,src:"Moneycontrol",tmpl:(s,n)=>`FII net buyers in ${n} for third consecutive session`},
-    {sent:"BEARISH",score:-0.55,src:"Business Standard",tmpl:(s,n)=>`${n} faces margin pressure as raw material costs rise 12%`},
-    {sent:"NEUTRAL",score:0.1,src:"Reuters",tmpl:(s,n)=>`${n} announces board meeting to discuss fund raise`},
-    {sent:"BULLISH",score:0.80,src:"NSE",tmpl:(s,n)=>`${s} added to MSCI India index — passive inflows expected`},
-  ];
-  return picks.flatMap((p,pi)=>
-    TEMPLATES.slice(0,2).map((t,ti)=>{
-      const mins=(pi*17+ti*11)%55;
-      return {
-        id:`news-${p.s}-${ti}`,symbol:p.s,related:[],
-        headline:t.tmpl(p.s,p.n??p.s),
-        summary:`Analysis by AlphaZero sentiment engine.`,
-        sentiment:t.sent,sentiment_score:t.score,source:t.src,
-        time:`${now.getHours()}:${String(now.getMinutes()-mins<0?0:now.getMinutes()-mins).padStart(2,"0")}`,
-        impact:`${t.sent.includes("BULL")?"Positive for share price":"Negative short-term pressure"}. ${p.s} SIGMA score adjusted.`,
-        confirmation:t.score>0.5?[t.src,"AlphaZero AI"]:t.score<-0.3?[t.src]:[],
-      };
-    })
-  );
-}
-
 // ─── Shared atoms ─────────────────────────────────────────────────────────
 const Tag=({label,color,bg})=>(
   <span style={{background:bg??color+"1a",border:`1px solid ${color}44`,
@@ -324,7 +295,7 @@ function ConnBanner({status}) {
   if(status==="live") return null;
   const cfg={
     connecting:{color:G.yellow,icon:"⟳",msg:"Connecting to backend…"},
-    offline:{color:G.orange,icon:"⚠",msg:"Backend offline — run: uvicorn dashboard.backend:app --port 8000"},
+    offline:{color:G.orange,icon:"⚠",msg:"Backend offline — synthetic demo values only; not market data, signals, or trading results. Backend: http://localhost:8001"},
   };
   const {color,icon,msg}=cfg[status]??cfg.offline;
   return (
@@ -336,9 +307,8 @@ function ConnBanner({status}) {
 }
 
 // ─── TopNav ───────────────────────────────────────────────────────────────
-function TopNav({regime,indices,paperPnl,time,connStatus,mode}) {
+function TopNav({regime,indices,paperPnl,time,mode}) {
   const R=REGIME[regime]??REGIME.TRENDING;
-  const nChange=(indices.nifty??0)-24150,bChange=(indices.banknifty??0)-51840;
   return (
     <div style={{background:G.surface,borderBottom:`1px solid ${G.border}`,
       padding:"0 24px",height:54,display:"flex",alignItems:"center",gap:16,width:"100%"}}>
@@ -349,25 +319,24 @@ function TopNav({regime,indices,paperPnl,time,connStatus,mode}) {
           <polygon points="12,10 16,18 8,18" fill={G.green}/>
         </svg>
         <span style={{color:G.text,fontWeight:700,fontSize:14,fontFamily:"monospace",letterSpacing:".06em"}}>AlphaZero Capital</span>
-        <Tag label={mode==="LIVE"?"🔴 LIVE":"📄 PAPER"} color={mode==="LIVE"?G.red:G.yellow}/>
+        <Tag label={mode==="LIVE"?"🔴 LIVE TRADING":mode==="PAPER"?"📄 PAPER MODE":"⚠ MODE UNKNOWN"} color={mode==="LIVE"?G.red:mode==="PAPER"?G.yellow:G.orange}/>
       </div>
       <div style={{width:1,height:20,background:G.border}}/>
       <div style={{display:"flex",gap:16,alignItems:"center"}}>
-        {[["NIFTY",indices.nifty,nChange],["BANKNIFTY",indices.banknifty,bChange]].map(([label,val,chg])=>(
+        {[["NIFTY",indices.nifty],["BANKNIFTY",indices.banknifty]].map(([label,val])=>(
           <div key={label} style={{display:"flex",gap:4,alignItems:"baseline"}}>
             <span style={{color:G.textMut,fontSize:10,fontFamily:"monospace"}}>{label}</span>
-            <span style={{color:G.text,fontSize:12,fontWeight:700,fontFamily:"monospace"}}>{(val||0).toLocaleString("en-IN",{maximumFractionDigits:0})}</span>
-            <span style={{color:chg>=0?G.green:G.red,fontSize:10,fontFamily:"monospace"}}>{chg>=0?"▲":"▼"}{Math.abs(chg||0).toFixed(0)}</span>
+            <span style={{color:G.text,fontSize:12,fontWeight:700,fontFamily:"monospace"}}>{val>0?val.toLocaleString("en-IN",{maximumFractionDigits:0}):"—"}</span>
           </div>
         ))}
       </div>
       <Tag label={`${R.icon} ${R.label}`} color={R.color}/>
       <span style={{color:G.textSec,fontSize:11,fontFamily:"monospace"}}>
-        VIX <span style={{color:(indices.vix??0)>22?G.red:G.green,fontWeight:700}}>{(indices.vix??14.2).toFixed(1)}</span>
+        VIX <span style={{color:(indices.vix??0)>22?G.red:G.green,fontWeight:700}}>{indices.vix>0?indices.vix.toFixed(1):"—"}</span>
       </span>
       <div style={{flex:1}}/>
       <div style={{textAlign:"right"}}>
-        <div style={{color:G.textMut,fontSize:9,fontFamily:"monospace",letterSpacing:".08em"}}>NET P&L (after charges)</div>
+        <div style={{color:G.textMut,fontSize:9,fontFamily:"monospace",letterSpacing:".08em"}}>EST. NET P&L</div>
         <div style={{color:(paperPnl??0)>=0?G.green:G.red,fontSize:13,fontWeight:700,fontFamily:"monospace"}}>
           {(paperPnl??0)>=0?"+":"-"}₹{Math.abs(paperPnl??0).toLocaleString("en-IN",{maximumFractionDigits:0})}
         </div>
@@ -419,7 +388,7 @@ function TabBar({active,setActive,counts}) {
 // ═══════════════════════════════════════════════════════════════════════════
 // TAB: OVERVIEW
 // ═══════════════════════════════════════════════════════════════════════════
-function OverviewTab({picks,positions,allSigs,evalStats,indices,candleCache,news,onStock,NSE_UNIVERSE=[]}) {
+function OverviewTab({picks,positions,allSigs,evalStats,quotes,candleCache,onStock,NSE_UNIVERSE=[]}) {
   const open=positions.filter(p=>p.status==="OPEN");
   const netPnl=open.reduce((s,p)=>s+calcNetPnl(p).netPnl,0);
   const grossPnl=open.reduce((s,p)=>s+calcNetPnl(p).grossPnl,0);
@@ -432,7 +401,7 @@ function OverviewTab({picks,positions,allSigs,evalStats,indices,candleCache,news
         {[
           {label:"Open Positions",val:open.length,sub:`${10-open.length} slots free`,color:G.blue},
           {label:"Gross P&L",val:`${grossPnl>=0?"+":""}₹${Math.abs(grossPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:"before charges",color:grossPnl>=0?G.green:G.red},
-          {label:"Net P&L (after charges)",val:`${netPnl>=0?"+":""}₹${Math.abs(netPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:"STT+Brok+GST+DP incl.",color:netPnl>=0?G.teal:G.red},
+          {label:"Estimated Net P&L",val:`${netPnl>=0?"+":""}₹${Math.abs(netPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:"Includes estimated charges",color:netPnl>=0?G.teal:G.red},
           {label:"Agent Win Rate",val: `${((wr||0)*100).toFixed(1)}%`,sub:`${evalStats?.total_evaluated??0} evaluated`,color:wr>=0.55?G.green:wr>=0.40?G.yellow:G.red},
         ].map(({label,val,sub,color})=>(
           <div key={label} style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
@@ -449,7 +418,7 @@ function OverviewTab({picks,positions,allSigs,evalStats,indices,candleCache,news
             <span style={{color:G.text,fontSize:13,fontWeight:600}}>APEX Selected Stocks</span>
             <Tag label="Click for full analysis" color={G.blue}/>
           </div>
-          <span style={{color:G.textMut,fontSize:10}}>Dynamic scan · 40s refresh · {NSE_UNIVERSE.length} stocks</span>
+          <span style={{color:G.textMut,fontSize:10}}>Backend portfolio selections · {NSE_UNIVERSE.length} symbols</span>
         </div>
         <div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)"}}>
           {picks.length===0?Array(5).fill(null).map((_,i)=>(
@@ -458,15 +427,13 @@ function OverviewTab({picks,positions,allSigs,evalStats,indices,candleCache,news
             </div>
           )):picks.map((s,i)=>{
             const candles=candleCache[s.s];
-            const price=candles?.length?(candles[candles.length-1].close??candles[candles.length-1].Close??s.base):s.price??s.base;
+            const price=candles?.length?(candles[candles.length-1].close??candles[candles.length-1].Close??0):quotes[s.s]?.ltp??s.price??s.base??0;
             const first=candles?.[0];
             const chg=first?(price-(first.close??first.Close??price))/(first.close??first.Close??price)*100:0;
-            const rr=s.entry&&s.sl&&s.target?(s.target-s.entry)/(s.entry-s.sl):0;
-            const sigs=candles?titanSignals(candles,s.regime??"TRENDING"):[];
+            const sigs=allSigs.filter(signal=>signal.symbol===s.s);
             const buys=sigs.filter(x=>x.signal===1).length;
             const sells=sigs.filter(x=>x.signal===-1).length;
             const rating=computeRating(s.confidence??0.5,buys,sells,s.score??0);
-            const stockNews=news.filter(n=>n.symbol===s.s||n.related?.includes(s.s)).slice(0,2);
             return (
               <div key={s.s} onClick={()=>onStock(s)}
                 style={{padding:"14px 16px",borderRight:i<4?`1px solid ${G.border}`:"none",cursor:"pointer",transition:"background .12s"}}
@@ -482,8 +449,8 @@ function OverviewTab({picks,positions,allSigs,evalStats,indices,candleCache,news
                 <div style={{color:G.text,fontSize:17,fontWeight:700,fontFamily:"monospace",marginBottom:2}}>₹{(price||0).toFixed(0)}</div>
                 <div style={{marginBottom:8}}><RatingBadge rating={rating}/></div>
                 <div style={{display:"flex",gap:4,flexWrap:"wrap",marginBottom:6}}>
-                  <Tag label={s.sid??"-"} color={G.yellow}/>
-                  <Tag label={s.tt??"SWING"} color={TT_COLOR[s.tt]??G.blue}/>
+                  <Tag label={s.sid??s.strategy??"APEX"} color={G.yellow}/>
+                  <Tag label={s.tt??s.trade_type??"SELECTED"} color={TT_COLOR[s.tt??s.trade_type]??G.blue}/>
                   {s.mtfVotes>0&&<Tag label={`MTF ${s.mtfVotes}/5`} color={s.mtfVotes>=4?G.green:G.teal}/>}
                 </div>
                 {s.selectionReason&&(
@@ -493,8 +460,8 @@ function OverviewTab({picks,positions,allSigs,evalStats,indices,candleCache,news
                   </div>
                 )}
                 <div style={{display:"flex",justifyContent:"space-between",marginTop:6}}>
-                  <span style={{color:G.red,fontSize:9,fontFamily:"monospace"}}>SL ₹{(s.sl??0).toFixed(0)}</span>
-                  <span style={{color:G.green,fontSize:9,fontFamily:"monospace"}}>TGT ₹{(s.target??0).toFixed(0)}</span>
+                  {s.sl!=null&&<span style={{color:G.red,fontSize:9,fontFamily:"monospace"}}>SL ₹{Number(s.sl).toFixed(0)}</span>}
+                  {s.target!=null&&<span style={{color:G.green,fontSize:9,fontFamily:"monospace"}}>TGT ₹{Number(s.target).toFixed(0)}</span>}
                 </div>
               </div>
             );
@@ -517,9 +484,9 @@ function OverviewTab({picks,positions,allSigs,evalStats,indices,candleCache,news
         <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
           <div style={{color:G.textSec,fontSize:11,fontWeight:600,marginBottom:12}}>NSE Universe — {NSE_UNIVERSE.length} stocks scanned</div>
           <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-            {picks.slice(0,5).map((st,i)=>{
+            {picks.slice(0,5).map(st=>{
               const candles=candleCache[st.s];
-              const price=candles?.length?(candles[candles.length-1].close??candles[candles.length-1].Close??st.base):st.base;
+              const price=candles?.length?(candles[candles.length-1].close??candles[candles.length-1].Close??0):quotes[st.s]?.ltp??st.price??st.base??0;
               const first=candles?.[0];
               const chg=first?(price-(first.close??first.Close??price))/(first.close??first.Close??price)*100:0;
               return (
@@ -543,14 +510,15 @@ function OverviewTab({picks,positions,allSigs,evalStats,indices,candleCache,news
 // ═══════════════════════════════════════════════════════════════════════════
 // TAB: POSITIONS — with inner sub-tabs (Open · Progress · History)
 // ═══════════════════════════════════════════════════════════════════════════
-function PositionsTab({positions,mode,apData={}}) {
+function PositionsTab({positions,mode,authRequired=false,apData={}}) {
   const [showCharges,setShowCharges]=useState(null);
   const [innerTab,setInnerTab]=useState("open");
+  const liveControlsDisabled=mode==="LIVE";
 
   const handleCommand = async (cmd, payload) => {
     try {
       let auth_token = new URLSearchParams(window.location.search).get("token") || localStorage.getItem("dash_token") || "";
-      if (!auth_token) {
+      if (authRequired&&!auth_token) {
         auth_token = prompt("Enter DASHBOARD_SECRET to authorize this action:");
         if (!auth_token) return; // cancelled
         localStorage.setItem("dash_token", auth_token);
@@ -558,7 +526,7 @@ function PositionsTab({positions,mode,apData={}}) {
       
       const res = await fetch(BACKEND+"/api/command", {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({command:cmd, auth_token, ...payload})
+        body: JSON.stringify({command:cmd, ...(auth_token?{auth_token}:{}), ...payload})
       });
       const data = await res.json();
       
@@ -572,12 +540,40 @@ function PositionsTab({positions,mode,apData={}}) {
     }
   };
 
-  const open=positions.filter(p=>p.status==="OPEN");
-  const closed=positions.filter(p=>p.status==="CLOSED").slice(-10);
-
   // AP data helpers
-  const apOpen    = apData?.open_positions ?? [];
-  const apHist    = apData?.history        ?? [];
+  const apOpen    = (apData?.open_positions ?? []).map(pos=>({
+    ...pos,
+    entry_price:pos.entry_price??pos.entryPrice??0,
+    current_price:pos.current_price??pos.cp??pos.entry_price??pos.entryPrice??0,
+    quantity:pos.quantity??pos.qty??0,
+    stop_loss:pos.stop_loss??pos.sl??0,
+    unrealised_pnl:pos.unrealised_pnl??pos.pnl??0,
+    pnl_pct:pos.pnl_pct??pos.pnlPct??0,
+    strategy:pos.strategy??pos.sid??"",
+    trade_type:pos.trade_type??pos.tt??"SWING",
+  }));
+  const apHist    = apData?.history ?? [];
+  const wsOpen=positions.filter(p=>p.status==="OPEN");
+  const wsClosed=positions.filter(p=>p.status==="CLOSED").slice(-10);
+  const open=wsOpen.length?wsOpen:apOpen.map(pos=>({
+    ...pos,
+    entryPrice:pos.entry_price,
+    cp:pos.current_price,
+    qty:pos.quantity,
+    sl:pos.stop_loss,
+    pnl:pos.unrealised_pnl,
+    pnlPct:pos.pnl_pct,
+    sid:pos.strategy,
+    tt:pos.trade_type,
+    status:"OPEN",
+  }));
+  const closed=wsClosed.length?wsClosed:apHist.filter(pos=>pos.status!=="OPEN").slice(-10).map(pos=>({
+    ...pos,
+    entryPrice:pos.entryPrice??pos.entry_price??0,
+    exitPrice:pos.exitPrice??pos.exit_price??pos.current_price??0,
+    qty:pos.qty??pos.quantity??0,
+    sid:pos.sid??pos.strategy??"",
+  }));
   const nearTgt   = apData?.near_target    ?? [];
   const nearSl    = apData?.near_sl        ?? [];
   const maxSlots  = apData?.max_positions  ?? 10;
@@ -617,10 +613,10 @@ function PositionsTab({positions,mode,apData={}}) {
             <div style={{padding:"12px 18px",borderBottom:`1px solid ${G.border}`,
               display:"flex",justifyContent:"space-between",alignItems:"center"}}>
               <span style={{color:G.text,fontSize:13,fontWeight:600}}>Open Positions</span>
-              <Tag label={mode==="LIVE"?"🔴 LIVE — real orders":"📄 PAPER — simulated"} color={mode==="LIVE"?G.red:G.yellow}/>
+              <Tag label={mode==="LIVE"?"🔴 LIVE MODE — controls do not route orders":mode==="PAPER"?"📄 PAPER MODE":"⚠ MODE UNKNOWN"} color={mode==="LIVE"?G.red:mode==="PAPER"?G.yellow:G.orange}/>
             </div>
             {open.length===0
-              ?<Empty icon="📭" title="No open positions" sub="APEX selects high-confidence stocks every 40s from NSE universe. Positions appear here once confirmed."/>
+              ?<Empty icon="📭" title="No open positions" sub="Positions appear here when the backend reports an active portfolio position."/>
               :(
                 <div style={{overflowX:"auto"}}>
                   <table style={{width:"100%",borderCollapse:"collapse"}}>
@@ -668,7 +664,7 @@ function PositionsTab({positions,mode,apData={}}) {
                               {showCharges===pos.id&&(
                                 <div style={{background:G.bg,border:`1px solid ${G.border}`,borderRadius:6,
                                   padding:"8px 10px",marginTop:4,fontSize:10,color:G.textSec,minWidth:160}}>
-                                  {0 && [["Brokerage",ch.brok],["STT",ch.stt],["Exchange",ch.exc],["SEBI",ch.sebi],["Stamp",ch.stamp],["DP",ch.dp],["GST",ch.gst]].map(([l,v])=>(
+                                  {[["Brokerage",ch.brok],["STT",ch.stt],["Exchange",ch.exc],["SEBI",ch.sebi],["Stamp",ch.stamp],["DP",ch.dp],["GST",ch.gst]].map(([l,v])=>(
                                     <div key={l} style={{display:"flex",justifyContent:"space-between",marginBottom:2}}>
                                       <span>{l}</span><span style={{fontFamily:"monospace"}}>₹{(v||0).toFixed(2)}</span>
                                     </div>
@@ -684,10 +680,11 @@ function PositionsTab({positions,mode,apData={}}) {
                             <td style={{padding:"11px 14px",color:G.textMut,fontSize:10,fontFamily:"monospace"}}>{pos.time??pos.openedAt??"-"}</td>
                             <td style={{padding:"11px 14px"}}>
                               <div style={{display:"flex",gap:4}}>
-                                <button onClick={()=> { const n=prompt("New Qty for "+pos.symbol, pos.qty); if(n) handleCommand("set_qty", {symbol:pos.symbol, qty:parseInt(n)}) }} style={{background:G.blue+"20",color:G.blue,border:"none",padding:"3px 6px",borderRadius:4,cursor:"pointer",fontSize:9,fontWeight:700}} title="Edit Quantity">QTY</button>
-                                <button onClick={()=> { const n=prompt("New SL for "+pos.symbol, pos.sl); if(n) handleCommand("set_sl", {symbol:pos.symbol, sl:parseFloat(n)}) }} style={{background:G.yellow+"20",color:G.yellow,border:"none",padding:"3px 6px",borderRadius:4,cursor:"pointer",fontSize:9,fontWeight:700}} title="Edit Stop Loss">SL</button>
-                                <button onClick={()=> { if(confirm("Force Sell "+pos.symbol+"?")) handleCommand("force_sell", {symbol:pos.symbol}) }} style={{background:G.red+"20",color:G.red,border:"none",padding:"3px 6px",borderRadius:4,cursor:"pointer",fontSize:9,fontWeight:700}} title="Force Sell immediately">SELL</button>
+                                <button disabled={liveControlsDisabled} onClick={()=> { const n=prompt("New Qty for "+pos.symbol, pos.qty); if(n) handleCommand("set_qty", {symbol:pos.symbol, qty:parseInt(n,10)}) }} style={{background:G.blue+"20",color:G.blue,border:"none",padding:"3px 6px",borderRadius:4,cursor:liveControlsDisabled?"not-allowed":"pointer",fontSize:9,fontWeight:700,opacity:liveControlsDisabled ? 0.45 : 1}} title={liveControlsDisabled?"Disabled in LIVE mode; this control does not route broker orders":"Edit paper portfolio quantity"}>QTY</button>
+                                <button disabled={liveControlsDisabled} onClick={()=> { const n=prompt("New SL for "+pos.symbol, pos.sl); if(n) handleCommand("set_sl", {symbol:pos.symbol, sl:parseFloat(n)}) }} style={{background:G.yellow+"20",color:G.yellow,border:"none",padding:"3px 6px",borderRadius:4,cursor:liveControlsDisabled?"not-allowed":"pointer",fontSize:9,fontWeight:700,opacity:liveControlsDisabled ? 0.45 : 1}} title={liveControlsDisabled?"Disabled in LIVE mode; this control does not route broker orders":"Edit paper portfolio stop loss"}>SL</button>
+                                <button disabled={liveControlsDisabled} onClick={()=> { if(confirm("Force close "+pos.symbol+" in the local paper portfolio?")) handleCommand("force_sell", {symbol:pos.symbol}) }} style={{background:G.red+"20",color:G.red,border:"none",padding:"3px 6px",borderRadius:4,cursor:liveControlsDisabled?"not-allowed":"pointer",fontSize:9,fontWeight:700,opacity:liveControlsDisabled ? 0.45 : 1}} title={liveControlsDisabled?"Disabled in LIVE mode; this control does not route broker orders":"Close local paper position"}>CLOSE</button>
                               </div>
+                              {liveControlsDisabled&&<div style={{color:G.orange,fontSize:8,marginTop:4}}>Broker controls unavailable</div>}
                             </td>
                           </tr>
                         );
@@ -983,7 +980,7 @@ function SignalsTab({signals,onStock,picks}) {
       </div>
       <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,overflow:"hidden"}}>
         {filtered.length===0
-          ?<Empty icon="⚔️" title="No signals for this filter" sub="TITAN runs 45+ strategies on real NSE candles every 8 seconds."/>
+        ?<Empty icon="⚔️" title="No signals for this filter" sub="Signals appear here when the backend publishes them. No signal is not a recommendation to trade."/>
           :(
             <table style={{width:"100%",borderCollapse:"collapse"}}>
               <thead>
@@ -1039,7 +1036,7 @@ function SignalsTab({signals,onStock,picks}) {
 // ═══════════════════════════════════════════════════════════════════════════
 // TAB: NEWS
 // ═══════════════════════════════════════════════════════════════════════════
-function NewsTab({news,picks}) {
+function NewsTab({news}) {
   const [expanded,setExpanded]=useState(null);
   return (
     <div style={{display:"flex",flexDirection:"column",gap:0,background:G.surface,
@@ -1049,9 +1046,8 @@ function NewsTab({news,picks}) {
         <span style={{color:G.textMut,fontSize:10}}>FinBERT sentiment · HERMES agent · {news.length} items</span>
       </div>
       {news.length===0
-        ?<Empty icon="📰" title="No news yet" sub="HERMES agent fetches and analyses market news every 2 minutes."/>
+        ?<Empty icon="📰" title="No news available" sub="The backend is not currently providing news items."/>
         :news.map((item,idx)=>{
-          const pick=picks.find(p=>p.s===item.symbol);
           const sentColor=item.sentiment?.includes("BULL")?G.green:item.sentiment?.includes("BEAR")?G.red:G.yellow;
           return (
             <div key={item.id??idx} style={{borderBottom:`1px solid ${G.border}`,cursor:"pointer"}}
@@ -1114,7 +1110,7 @@ function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
   const wr=evalStats?.win_rate??0;
   const uptime=systemState?.uptime_s??0;
   const uptimeStr=uptime>3600?`${Math.floor(uptime/3600)}h ${Math.floor((uptime%3600)/60)}m`:`${Math.floor(uptime/60)}m`;
-  const sharpe=(evalStats?.total_points??0)>0?(((wr||0)-0.5)*4).toFixed(2):"—";
+  const sharpe="—";
   const maxDD=evalStats?.max_drawdown_pct!=null?`${((evalStats.max_drawdown_pct||0)*100).toFixed(1)}%`:"—";
   return (
     <div style={{display:"flex",flexDirection:"column",gap:20}}>
@@ -1123,7 +1119,7 @@ function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
           {label:"Net Realised P&L",val:`${totalNetPnl>=0?"+":""}₹${Math.abs(totalNetPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,color:totalNetPnl>=0?G.green:G.red},
           {label:"Total Trades",val:closed.length,color:G.blue},
           {label:"Win Rate",val:`${(wr*100).toFixed(1)}%`,color:wr>=0.55?G.green:wr>=0.40?G.yellow:G.red},
-          {label:"Sharpe (approx)",val:sharpe,color:G.purple},
+          {label:"Sharpe Ratio",val:sharpe,color:G.purple},
           {label:"Max Drawdown",val:maxDD,color:G.orange},
           {label:"Uptime",val:uptimeStr,color:G.teal},
         ].map(({label,val,color})=>(
@@ -1144,7 +1140,7 @@ function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
           ))}
           <div style={{marginTop:8,borderTop:`1px solid ${G.border}`,paddingTop:8}}>
             <div style={{display:"flex",justifyContent:"space-between"}}>
-              <span style={{color:G.textSec,fontSize:11}}>Total Charges Paid</span>
+              <span style={{color:G.textSec,fontSize:11}}>Estimated Charges</span>
               <span style={{color:G.textMut,fontFamily:"monospace",fontSize:11}}>₹{(totalCharges||0).toFixed(0)}</span>
             </div>
           </div>
@@ -1262,6 +1258,39 @@ function EvaluationTab({evalStats,evalHistory,agentScores}) {
             )}
           </div>
         </div>
+        <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,overflow:"hidden"}}>
+          <div style={{padding:"12px 18px",borderBottom:`1px solid ${G.border}`}}>
+            <span style={{color:G.text,fontSize:13,fontWeight:600}}>Recent Evaluated Signals</span>
+          </div>
+          {evalHistory.length===0
+            ?<Empty icon="🔭" title="No evaluated signals yet" sub="Completed LENS evaluations will appear here."/>
+            :<div style={{overflowX:"auto"}}>
+              <table style={{width:"100%",borderCollapse:"collapse"}}>
+                <thead><tr style={{background:G.bg}}>
+                  {["Symbol","Strategy","Direction","Outcome","P&L %","Points","Evaluated"].map(label=>(
+                    <th key={label} style={{color:G.textSec,fontSize:10,padding:"8px 12px",textAlign:"left",fontWeight:500,borderBottom:`1px solid ${G.border}`,whiteSpace:"nowrap"}}>{label}</th>
+                  ))}
+                </tr></thead>
+                <tbody>
+                  {evalHistory.map((item,index)=>{
+                    const won=item.outcome==="WIN";
+                    const pnl=Number(item.actual_pnl_pct??0);
+                    return (
+                      <tr key={item.id??index} style={{borderBottom:`1px solid ${G.border}`}}>
+                        <td style={{padding:"8px 12px",color:G.blue,fontFamily:"monospace",fontWeight:700}}>{item.symbol??"-"}</td>
+                        <td style={{padding:"8px 12px",color:G.textSec}}>{item.strategy_id??item.strategy_name??"-"}</td>
+                        <td style={{padding:"8px 12px",color:G.textSec}}>{item.direction===1?"BUY":item.direction===-1?"SELL":"-"}</td>
+                        <td style={{padding:"8px 12px",color:won?G.green:item.outcome==="LOSS"?G.red:G.yellow}}>{item.outcome??"-"}</td>
+                        <td style={{padding:"8px 12px",color:pnl>=0?G.green:G.red,fontFamily:"monospace"}}>{pnl>=0?"+":""}{pnl.toFixed(2)}%</td>
+                        <td style={{padding:"8px 12px",color:Number(item.points_awarded??0)>=0?G.green:G.red,fontFamily:"monospace"}}>{Number(item.points_awarded??0).toFixed(2)}</td>
+                        <td style={{padding:"8px 12px",color:G.textMut,fontSize:10,whiteSpace:"nowrap"}}>{item.evaluated_at?new Date(item.evaluated_at).toLocaleString("en-IN"):"-"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>}
+        </div>
       </div>
     </div>
   );
@@ -1299,6 +1328,22 @@ const SOURCE_META={
   alpha_vantage:{icon:"🔬",label:"Alpha Vantage",desc:"Fundamentals + time-series"},
 };
 
+function normalizeAgentKpis(data={}) {
+  return Object.fromEntries(Object.entries(data).map(([id,value])=>[
+    id,typeof value==="number"?{kpi:value,cycles:0}:value,
+  ]));
+}
+
+function normalizeAgentScores(scores=[]) {
+  if(!Array.isArray(scores))return [];
+  return scores.map(score=>({
+    ...score,
+    agent:score.agent??score.agent_id??"-",
+    signals:score.signals??score.total_signals??0,
+    points:score.points??score.total_points??0,
+  }));
+}
+
 function DataSourcesPanel({dataSources}) {
   const entries=Object.entries(dataSources??{});
   if(entries.length===0){
@@ -1306,7 +1351,7 @@ function DataSourcesPanel({dataSources}) {
       <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
         <div style={{color:G.text,fontSize:13,fontWeight:600,marginBottom:12,display:"flex",alignItems:"center",gap:8}}>
           <span>📡</span> Data Sources
-          <span style={{color:G.textMut,fontSize:10,fontWeight:400}}>— connect backend to see live status</span>
+          <span style={{color:G.textMut,fontSize:10,fontWeight:400}}>— connect backend to see configured sources</span>
         </div>
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(220px,1fr))",gap:10}}>
           {Object.entries(SOURCE_META).map(([key,meta])=>(
@@ -1335,7 +1380,7 @@ function DataSourcesPanel({dataSources}) {
     return (ai===-1?99:ai)-(bi===-1?99:bi);
   });
 
-  const active=sorted.filter(([,v])=>v.status==="active").length;
+  const configured=sorted.filter(([,v])=>v.status==="configured"||v.status==="active").length;
   const errored=sorted.filter(([,v])=>v.status==="error").length;
 
   return (
@@ -1343,11 +1388,11 @@ function DataSourcesPanel({dataSources}) {
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
         <div style={{display:"flex",alignItems:"center",gap:8}}>
           <span style={{color:G.text,fontSize:13,fontWeight:600}}>📡 Data Sources</span>
-          <span style={{color:G.textMut,fontSize:10}}>Priority waterfall: first active source wins</span>
+          <span style={{color:G.textMut,fontSize:10}}>Configuration/availability only; live connectivity is not verified</span>
         </div>
         <div style={{display:"flex",gap:8}}>
           <span style={{padding:"2px 8px",borderRadius:20,fontSize:10,fontWeight:700,
-            background:G.green+"20",color:G.green,border:`1px solid ${G.green}33`}}>{active} active</span>
+            background:G.green+"20",color:G.green,border:`1px solid ${G.green}33`}}>{configured} configured</span>
           {errored>0&&<span style={{padding:"2px 8px",borderRadius:20,fontSize:10,fontWeight:700,
             background:G.red+"20",color:G.red,border:`1px solid ${G.red}33`}}>{errored} error</span>}
         </div>
@@ -1355,7 +1400,7 @@ function DataSourcesPanel({dataSources}) {
 
       {/* Waterfall priority bar */}
       <div style={{display:"flex",gap:3,marginBottom:14,alignItems:"center"}}>
-        <span style={{color:G.textMut,fontSize:9,marginRight:4,whiteSpace:"nowrap"}}>Live feed:</span>
+        <span style={{color:G.textMut,fontSize:9,marginRight:4,whiteSpace:"nowrap"}}>Priority:</span>
         {sorted.map(([key,info],idx)=>{
           const meta=SOURCE_META[key]??{icon:"📦",label:key};
           const isActive=info.status==="active";
@@ -1379,11 +1424,13 @@ function DataSourcesPanel({dataSources}) {
         {sorted.map(([key,info],idx)=>{
           const meta=SOURCE_META[key]??{icon:"📦",label:key,desc:"Data source"};
           const isActive=info.status==="active";
+          const isConfigured=info.status==="configured";
+          const isAvailable=info.status==="available";
           const isErr=info.status==="error";
           const isDisabled=info.status==="disabled";
-          const statusColor=isActive?G.green:isErr?G.red:G.textMut;
-          const statusLabel=isActive?"● ACTIVE":isErr?"✕ ERROR":isDisabled?"○ DISABLED":"○ INACTIVE";
-          const cardBorder=isActive?G.green+"30":isErr?G.red+"30":G.border;
+          const statusColor=isActive||isConfigured?G.green:isAvailable?G.blue:isErr?G.red:G.textMut;
+          const statusLabel=isActive?"● ACTIVE":isConfigured?"● CONFIGURED":isAvailable?"○ AVAILABLE":isErr?"✕ ERROR":isDisabled?"○ DISABLED":"○ INACTIVE";
+          const cardBorder=isActive||isConfigured?G.green+"30":isAvailable?G.blue+"30":isErr?G.red+"30":G.border;
           return (
             <div key={key} style={{background:G.bg,border:`1px solid ${cardBorder}`,borderRadius:7,padding:"12px 14px"}}>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6}}>
@@ -1451,13 +1498,15 @@ function DataSourcesPanel({dataSources}) {
   );
 }
 
-function AgentsTab({agentKpi,events,karmaStats,dataSources}) {
+function AgentsTab({agentKpi,events,karmaStats,dataSources,agents,connStatus}) {
   const EVT_COLOR={SIGNAL:G.orange,ORDER:G.blue,SELECTION:G.red,REGIME:G.purple,HEALTH:G.green,MACRO:G.cyan,RISK:G.red,LEARN:G.purple,PERF:G.green,EXEC:G.teal,SYSTEM:G.blue};
   return (
     <div style={{display:"flex",flexDirection:"column",gap:20}}>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(280px,1fr))",gap:12}}>
         {AGENT_LIST.map(a=>{
-          const kpi=agentKpi[a.id]??{kpi:0.72,cycles:0};
+          const kpi=agentKpi[a.id]??{kpi:0,cycles:0};
+          const agentStatus=agents?.[a.id];
+          const statusColor=agentStatus?.alive===true?G.green:agentStatus?.alive===false?G.red:G.textMut;
           return (
             <div key={a.id} style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:12}}>
@@ -1469,9 +1518,12 @@ function AgentsTab({agentKpi,events,karmaStats,dataSources}) {
                   </div>
                 </div>
                 <div style={{display:"flex",alignItems:"center",gap:5}}>
-                  <div style={{width:6,height:6,borderRadius:"50%",background:G.green}}/>
+                  <div style={{width:6,height:6,borderRadius:"50%",background:statusColor}}/>
                   <span style={{color:G.textSec,fontSize:10,fontFamily:"monospace"}}>{((kpi.kpi??0)*100).toFixed(0)}%</span>
                 </div>
+              </div>
+              <div style={{color:statusColor,fontSize:9,fontFamily:"monospace",marginBottom:8}}>
+                {agentStatus?.alive===true?"ACTIVE":agentStatus?.alive===false?"OFFLINE":"STATUS UNKNOWN"}
               </div>
               <div style={{color:G.textSec,fontSize:11,marginBottom:10,lineHeight:1.4}}>{a.desc}</div>
               <KpiBar value={kpi.kpi??0} max={1} color={a.color}/>
@@ -1506,15 +1558,16 @@ function AgentsTab({agentKpi,events,karmaStats,dataSources}) {
 
       <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,overflow:"hidden"}}>
         <div style={{padding:"12px 18px",borderBottom:`1px solid ${G.border}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-          <span style={{color:G.text,fontSize:13,fontWeight:600}}>Event Bus</span>
+          <span style={{color:G.text,fontSize:13,fontWeight:600}}>Backend Event Stream</span>
           <div style={{display:"flex",alignItems:"center",gap:6}}>
-            <div style={{width:6,height:6,borderRadius:"50%",background:G.green,boxShadow:`0 0 6px ${G.green}`}}/>
+            <div style={{width:6,height:6,borderRadius:"50%",background:connStatus==="live"?G.green:G.textMut}}/>
+            <span style={{color:G.textMut,fontSize:9}}>{connStatus==="live"?"CONNECTED":"OFFLINE"}</span>
             <Num n={events.length}/>
           </div>
         </div>
         <div style={{maxHeight:300,overflowY:"auto"}}>
           {events.length===0
-            ?<div style={{padding:"24px",color:G.textMut,fontSize:11,textAlign:"center"}}>Waiting for agent events…</div>
+            ?<div style={{padding:"24px",color:G.textMut,fontSize:11,textAlign:"center"}}>No backend events received yet.</div>
             :events.slice(0,40).map((ev,i)=>{
               const color=EVT_COLOR[ev.type]??G.textSec;
               return (
@@ -1537,16 +1590,15 @@ function AgentsTab({agentKpi,events,karmaStats,dataSources}) {
 // ═══════════════════════════════════════════════════════════════════════════
 // STOCK MODAL
 // ═══════════════════════════════════════════════════════════════════════════
-function StockModal({stock,onClose,candles,quotes,signals,fundamentals,news,mode}) {
+function StockModal({stock,onClose,candles,quotes,signals,fundamentals,mode}) {
   const [tab,setTab]=useState("overview");
   if(!stock) return null;
   const q=quotes?.[stock.s]??{};
   const price=+(q.ltp??stock.price??stock.base??0);
   const change24h=q.change_pct??stock.chgPct??0;
-  const ind=candles?.length>=15?indicators(candles):null;
   const candlePatterns=candles?detectCandlePatterns(candles):[];
   const volAnalysis=candles?computeVolumeAnalysis(candles):null;
-  const stockSigs=candles?titanSignals(candles,stock.regime??"TRENDING"):signals??[];
+  const stockSigs=signals??[];
   const buySigs=stockSigs.filter(s=>s.signal===1);
   const sellSigs=stockSigs.filter(s=>s.signal===-1);
   const rating=computeRating(stock.confidence??0.5,buySigs.length,sellSigs.length,stock.score??0);
@@ -1567,7 +1619,7 @@ function StockModal({stock,onClose,candles,quotes,signals,fundamentals,news,mode
               <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:4}}>
                 <span style={{color:G.text,fontWeight:700,fontSize:22,fontFamily:"monospace"}}>{stock.s}</span>
                 <RatingBadge rating={rating} size="lg"/>
-                <Tag label={mode==="LIVE"?"🔴 LIVE":"📄 PAPER"} color={mode==="LIVE"?G.red:G.yellow}/>
+                <Tag label={mode==="LIVE"?"🔴 LIVE TRADING":mode==="PAPER"?"📄 PAPER MODE":"⚠ MODE UNKNOWN"} color={mode==="LIVE"?G.red:mode==="PAPER"?G.yellow:G.orange}/>
               </div>
               <div style={{color:G.textSec,fontSize:12}}>{stock.n} · {stock.sec}</div>
             </div>
@@ -1698,7 +1750,7 @@ export default function App() {
   const [connStatus,setConn]       = useState("connecting");
   const [now,setNow]               = useState(new Date());
   const [regime,setRegime]         = useState("TRENDING");
-  const [indices,setIndices]       = useState({nifty:24148,banknifty:51832,vix:14.2,market_open:false});
+  const [indices,setIndices]       = useState({nifty:0,banknifty:0,vix:0,market_open:false});
   const [quotes,setQuotes]         = useState({});
   const [picks,setPicks]           = useState([]);
   const [positions,setPos]         = useState([]);
@@ -1714,7 +1766,7 @@ export default function App() {
   const [news,setNews]             = useState([]);
   const [events,setEvents]         = useState([]);
   const [selectedStock,setSelected]= useState(null);
-  const [systemState,setSysState]  = useState({status:"RUNNING",mode:"PAPER",iteration:0,uptime_s:0});
+  const [systemState,setSysState]  = useState({status:"CONNECTING",mode:"UNKNOWN",iteration:0,uptime_s:0});
 
   // ── NEW: Active Portfolio state ──────────────────────────────────────────
   const [apData,setApData]=useState({
@@ -1731,7 +1783,7 @@ export default function App() {
   const rRef=useRef(regime);        rRef.current=regime;
   const qRef=useRef(quotes);        qRef.current=quotes;
   const connRef=useRef(connStatus); connRef.current=connStatus;
-  const startTs=useRef(Date.now());
+  const startTs=useRef(0);
 
   const addEvt=useCallback((type,agent,msg)=>{
     setEvents(prev=>[{type,agent,msg,ts:new Date().toLocaleTimeString("en-IN",{hour12:false})},...prev.slice(0,99)]);
@@ -1742,6 +1794,7 @@ export default function App() {
 
   // ── Uptime ────────────────────────────────────────────────────────────
   useEffect(()=>{
+    startTs.current=Date.now();
     const t=setInterval(()=>setSysState(prev=>({...prev,uptime_s:Math.floor((Date.now()-startTs.current)/1000)})),5000);
     return()=>clearInterval(t);
   },[]);
@@ -1751,29 +1804,61 @@ export default function App() {
     let ws,alive=true;
     const connect=()=>{
       try {
-        ws=new WebSocket(`ws://localhost:8000/ws`);
-        ws.onopen=()=>{if(alive){setConn("live");addEvt("SYSTEM","WS","Connected to AlphaZero backend");}};
+        const protocol=window.location.protocol==="https:"?"wss:":"ws:";
+        ws=new WebSocket(`${protocol}//${window.location.host}/ws`);
+        ws.onopen=()=>{if(alive){setCaches({});setNews([]);setConn("live");addEvt("SYSTEM","WS","Connected to AlphaZero backend");}};
         ws.onmessage=e=>{
-          const msg=JSON.parse(e.data);
+          let msg;
+          try{msg=JSON.parse(e.data);}catch(error){console.error("Invalid dashboard WebSocket message",error);return;}
+          if(msg.type==="event"&&msg.event){
+            const event=msg.event;
+            const eventType=(event.type??"SYSTEM").toUpperCase();
+            const category=eventType.includes("SIGNAL")?"SIGNAL"
+              :eventType.includes("TRADE")||eventType.includes("POSITION")?"ORDER"
+              :eventType.includes("RISK")||eventType.includes("STOP")||eventType.includes("TARGET")?"RISK"
+              :eventType.includes("REGIME")?"REGIME"
+              :eventType.includes("NEWS")||eventType.includes("MACRO")||eventType.includes("SECTOR")?"MACRO"
+              :"SYSTEM";
+            const payload=event.payload??{};
+            const detail=payload.message??payload.reason??payload.symbol??JSON.stringify(payload);
+            const detailText=typeof detail==="string"?detail:JSON.stringify(detail);
+            setEvents(prev=>[{
+              type:category,
+              agent:event.source_agent??"SYSTEM",
+              msg:`${eventType}: ${detailText}`,
+              ts:event.timestamp?new Date(event.timestamp).toLocaleTimeString("en-IN",{hour12:false}):new Date().toLocaleTimeString("en-IN",{hour12:false}),
+            },...prev.slice(0,99)]);
+            return;
+          }
           if(msg.quotes)     setQuotes(msg.quotes);
-          if(msg.indices)    setIndices(msg.indices);
+          if(msg.indices)    setIndices(prev=>({...prev,...msg.indices}));
           if(msg.regime)     setRegime(msg.regime);
           if(msg.karma)      setKarmaStats(msg.karma);
           if(msg.fundamentals) setFundamentals(prev=>({...prev,...msg.fundamentals}));
           if(msg.news)       setNews(msg.news);
-          if(msg.eval_stats) setEvalStats(msg.eval_stats);
-          if(msg.agent_scores) setAgtScores(msg.agent_scores);
-          if(msg.agent_kpi)  setAgentKpi(msg.agent_kpi);
+          if(msg.eval_stats??msg.evalStats) setEvalStats(msg.eval_stats??msg.evalStats);
+          if(msg.agent_scores) setAgtScores(normalizeAgentScores(msg.agent_scores));
+          if(msg.agent_kpi??msg.agent_kpis)  setAgentKpi(normalizeAgentKpis(msg.agent_kpi??msg.agent_kpis));
           if(msg.system)     setSysState(msg.system);
-          if(msg.picks)      setPicks(msg.picks);
+          if(msg.apData)     setApData(msg.apData);
+          if(Array.isArray(msg.picks)) setPicks(msg.picks.map(pick=>{
+            const symbol=pick.s??pick.symbol;
+            return {...pick,s:symbol,score:pick.score??pick.sigma_score??0,
+              confidence:pick.confidence??pick.sigma_score??0,
+              n:pick.n??pick.name??symbol,
+              sec:pick.sec??pick.sector??"",
+              sid:pick.sid??pick.strategy_id??pick.strategy,
+              tt:pick.tt??pick.trade_type,
+              price:pick.price??msg.quotes?.[symbol]?.ltp??pick.ltp};
+          }));
           if(msg.positions)  setPos(msg.positions);
           if(msg.signals)    setAllSigs(msg.signals);
         };
-        ws.onclose=()=>{if(alive){setConn("offline");setTimeout(()=>{if(alive)connect();},5000);}};
+        ws.onclose=()=>{clearInterval(ws?._ping);if(alive){setConn("offline");setTimeout(()=>{if(alive)connect();},5000);}};
         ws.onerror=()=>{if(alive)setConn("offline");};
         const ping=setInterval(()=>{if(ws.readyState===1)ws.send(JSON.stringify({type:"PING"}));},20000);
         ws._ping=ping;
-      } catch{if(alive)setConn("offline");}
+      } catch(error){console.error("Dashboard WebSocket connection failed",error);if(alive)setConn("offline");}
     };
     connect();
     return()=>{alive=false;ws?.close();clearInterval(ws?._ping);};
@@ -1782,11 +1867,40 @@ export default function App() {
   // ── Active Portfolio + Data Sources REST fetch ────────────────────────
   useEffect(()=>{
     const f=async()=>{
-      try{const r=await fetch(`${BACKEND}/api/portfolio`);if(r.ok)setApData(await r.json());}catch{}
-      try{const r=await fetch(`${BACKEND}/api/sources`);if(r.ok)setDataSources(await r.json());}catch{}
+      if(connStatus!=="live")return;
+      try{
+        const r=await fetch(`${BACKEND}/api/portfolio`);
+        if(!r.ok)throw new Error(`Portfolio request failed (${r.status})`);
+        setApData(await r.json());
+      }catch(error){console.error("Unable to load dashboard portfolio",error);}
+      try{
+        const r=await fetch(`${BACKEND}/api/sources`);
+        if(!r.ok)throw new Error(`Data source request failed (${r.status})`);
+        const sources=await r.json();
+        setDataSources(Array.isArray(sources)?Object.fromEntries(sources.map(source=>[
+          source.id,{...source,status:source.status==="LIVE"
+            ?(["upstox","openalgo"].includes(source.id)?"configured":"available")
+            :source.status==="ERROR"?"error":"disabled"},
+        ])):sources);
+      }catch(error){console.error("Unable to load dashboard data sources",error);}
     };
     f();const t=setInterval(f,15000);return()=>clearInterval(t);
-  },[]);
+  },[connStatus]);
+
+  useEffect(()=>{
+    if(connStatus!=="live")return;
+    let active=true;
+    const loadUniverse=async()=>{
+      try{
+        const response=await fetch(`${BACKEND}/api/universe`);
+        if(!response.ok)throw new Error(`Universe request failed (${response.status})`);
+        const universe=await response.json();
+        if(active&&Array.isArray(universe)&&universe.length)setNseUniverse(universe);
+      }catch(error){console.error("Unable to load dashboard universe",error);}
+    };
+    loadUniverse();
+    return()=>{active=false;};
+  },[connStatus]);
 
   // ── Regime drift + demo data when offline ─────────────────────────────
   useEffect(()=>{
@@ -1817,13 +1931,15 @@ export default function App() {
     if(connRef.current==="live"){
       try{
         const r=await fetch(`${BACKEND}/candles/${symbol}`);
+        if(!r.ok)throw new Error(`Candle request failed for ${symbol} (${r.status})`);
         const d=await r.json();
         if(d?.candles?.length){
           const norm=d.candles.map(c=>({...c,close:c.close??c.Close??0}));
           setCaches(p=>({...p,[symbol]:norm}));
           return norm;
         }
-      }catch{}
+        return [];
+      }catch(error){console.error(`Unable to load candles for ${symbol}`,error);return [];}
     }
     const st=NSE_UNIVERSE.find(x=>x.s===symbol);
     const base=st?.base??1000;
@@ -1837,10 +1953,11 @@ export default function App() {
     }
     setCaches(p=>({...p,[symbol]:syn}));
     return syn;
-  },[]);
+  },[NSE_UNIVERSE]);
 
   // ── APEX stock selection ───────────────────────────────────────────────
   const runSelect=useCallback(async()=>{
+    if(connRef.current==="live")return;
     const cr=rRef.current;
     const results=await Promise.all(NSE_UNIVERSE.map(async(st)=>{
       const cdl=await getCandles(st.s);
@@ -1862,7 +1979,7 @@ export default function App() {
       const pool=pools[cr]??pools.TRENDING;
       const ss=pool[Math.floor(Math.random()*pool.length)];
       const [sid,...sname]=ss.split(" ");
-      const stockSigs=cdl?titanSignals(cdl,cr):[];
+      const stockSigs=cdl?titanSignals(cdl):[];
       const buys=stockSigs.filter(x=>x.signal===1).length;
       const sells=stockSigs.filter(x=>x.signal===-1).length;
       const mtfVotes=Math.floor(Math.random()*3)+2;
@@ -1877,38 +1994,34 @@ export default function App() {
     setPicks(top5);
     const sigs=results.flatMap(st=>{
       const cdl=cRef.current[st.s];
-      return cdl?titanSignals(cdl,cr).map(s=>({...s,symbol:st.s,regime:cr,ts:new Date().toLocaleTimeString("en-IN",{hour12:false})})):[];
+      return cdl?titanSignals(cdl).map(s=>({...s,symbol:st.s,regime:cr,ts:new Date().toLocaleTimeString("en-IN",{hour12:false})})):[];
     });
     setAllSigs(sigs);
-  },[getCandles]);
+  },[getCandles,NSE_UNIVERSE]);
 
   useEffect(()=>{
+    if(connStatus==="live")return;
     runSelect();
     const t=setInterval(runSelect,40000);
     return()=>clearInterval(t);
-  },[runSelect]);
+  },[runSelect,connStatus]);
 
-  // ── Demo signal events ─────────────────────────────────────────────────
   useEffect(()=>{
-    const run=()=>{
-      const top=allSigs[0];
-      if(top){addEvt("SIGNAL","TITAN",`${top.signal===1?"BUY":"SELL"} (${(top.confidence*100).toFixed(0)}%) · ${top.reason}`);}
-    };
-    const t=setInterval(run,10000);
-    return()=>clearInterval(t);
-  },[allSigs,addEvt]);
-
-  // ── News generation ────────────────────────────────────────────────────
-  useEffect(()=>{
-    if(picks.length>0&&connStatus!=="live")setNews(generateDemoNews(picks));
-  },[picks,connStatus]);
+    if(connStatus!=="live")return;
+    picks.slice(0,5).forEach(pick=>{if(pick.s)getCandles(pick.s);});
+  },[picks,connStatus,getCandles]);
 
   // ── Fundamentals fetch ─────────────────────────────────────────────────
   useEffect(()=>{
     if(connStatus!=="live") return;
     picks.forEach(async st=>{
       if(fundamentals[st.s]) return;
-      try{const r=await fetch(`${BACKEND}/fundamentals/${st.s}`);const d=await r.json();setFundamentals(prev=>({...prev,[st.s]:d}));}catch{}
+      try{
+        const r=await fetch(`${BACKEND}/fundamentals/${st.s}`);
+        if(!r.ok)throw new Error(`Fundamentals request failed for ${st.s} (${r.status})`);
+        const d=await r.json();
+        setFundamentals(prev=>({...prev,[st.s]:d}));
+      }catch(error){console.error(`Unable to load fundamentals for ${st.s}`,error);}
     });
   },[picks,connStatus,fundamentals]);
 
@@ -1922,8 +2035,8 @@ export default function App() {
           fetch(`${BACKEND}/evaluation/history?limit=30`).then(r=>r.json()),
           fetch(`${BACKEND}/evaluation/agents`).then(r=>r.json()),
         ]);
-        setEvalStats(sr);setHistory(hr);setAgtScores(ar);
-      }catch{}
+        setEvalStats(sr);setHistory(hr);setAgtScores(normalizeAgentScores(ar));
+      }catch(error){console.error("Unable to load LENS evaluation data",error);}
     };
     f();const t=setInterval(f,30000);return()=>clearInterval(t);
   },[connStatus]);
@@ -1942,26 +2055,28 @@ export default function App() {
       fontSize:13,display:"flex",flexDirection:"column",overflow:"hidden"}}>
 
       <ConnBanner status={connStatus}/>
-      <TopNav regime={regime} indices={indices} paperPnl={totalNetPnl} time={now} connStatus={connStatus} mode={systemState.mode}/>
+      <TopNav regime={regime} indices={indices} paperPnl={totalNetPnl} time={now} mode={systemState.mode}/>
       <TabBar active={tab} setActive={setTab} counts={tabCounts}/>
 
       <div style={{flex:1,padding:"20px 24px",width:"100%",overflowY:"auto",overflowX:"hidden"}}>
         {tab==="overview"&&
           <OverviewTab picks={picks} positions={positions} allSigs={allSigs}
-            evalStats={evalStats} indices={indices} candleCache={candleCache}
-            news={news} onStock={setSelected} NSE_UNIVERSE={NSE_UNIVERSE}/>}
+            evalStats={evalStats} quotes={quotes} candleCache={candleCache}
+            onStock={setSelected} NSE_UNIVERSE={NSE_UNIVERSE}/>}
         {tab==="positions"&&
-          <PositionsTab positions={positions} mode={systemState.mode} apData={apData}/>}
+          <PositionsTab positions={positions} mode={systemState.mode}
+            authRequired={systemState.dashboard_auth_required} apData={apData}/>}
         {tab==="signals"&&
           <SignalsTab signals={allSigs} onStock={setSelected} picks={picks}/>}
         {tab==="news"&&
-          <NewsTab news={news} picks={picks}/>}
+          <NewsTab news={news}/>}
         {tab==="performance"&&
           <PerformanceTab evalStats={evalStats} positions={positions} agentKpi={agentKpi} systemState={systemState}/>}
         {tab==="evaluation"&&
           <EvaluationTab evalStats={evalStats} evalHistory={evalHistory} agentScores={agentScores}/>}
         {tab==="agents"&&
-          <AgentsTab agentKpi={agentKpi} events={events} karmaStats={karmaStats} dataSources={dataSources}/>}
+          <AgentsTab agentKpi={agentKpi} events={events} karmaStats={karmaStats}
+            dataSources={dataSources} agents={systemState.agents} connStatus={connStatus}/>}
       </div>
 
       <footer style={{borderTop:`1px solid ${G.border}`,background:G.surface,
@@ -1985,8 +2100,10 @@ export default function App() {
           <div style={{width:1,height:12,background:G.border}}/>
           <span style={{color:G.textMut,fontSize:10}}>
             {systemState.mode==="LIVE"
-              ?<span style={{color:G.red}}>🔴 LIVE — real orders via OpenAlgo</span>
-              :<span style={{color:G.yellow}}>📄 PAPER — all strategies run, no real orders</span>}
+              ?<span style={{color:G.red}}>🔴 LIVE MODE — dashboard controls do not route broker orders</span>
+              :systemState.mode==="PAPER"
+                ?<span style={{color:G.yellow}}>📄 PAPER MODE — no real orders</span>
+                :<span style={{color:G.orange}}>⚠ Trading mode unavailable</span>}
           </span>
           <div style={{width:1,height:12,background:G.border}}/>
           <span style={{color:G.textMut,fontSize:10,fontFamily:"monospace"}}>{now.toLocaleTimeString("en-IN",{hour12:false})} IST</span>
@@ -1998,7 +2115,7 @@ export default function App() {
           candles={candleCache[selectedStock.s]} quotes={quotes}
           signals={allSigs.filter(s=>s.symbol===selectedStock.s)}
           fundamentals={fundamentals[selectedStock.s]}
-          news={news} mode={systemState.mode}/>
+          mode={systemState.mode}/>
       )}
 
       <style>{`

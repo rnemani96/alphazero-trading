@@ -67,7 +67,7 @@ The system coordinates 20 specialized, decoupled agents communicating over an in
  │   & SIGNALS   │          │   & ORDERS    │        │  MANAGEMENT   │          │  & LEARNING   │
  ├───────────────┤          ├───────────────┤        ├───────────────┤          ├───────────────┤
  │ • ZEUS        │          │ • MERCURY     │        │ • GUARDIAN    │          │ • THOMPSON    │
- │ • TITAN (45s) │          │ • ORDER_FLOW  │        │ • SENTINEL    │          │ • KARMA (PPO) │
+ │ • TITAN (44 rules)│       │ • ORDER_FLOW  │        │ • SENTINEL    │          │ • KARMA (PPO) │
  │ • NEXUS       │          │ • TRAILING    │        │ • RECOVERY    │          │ • STRATEGY    │
  │ • HERMES      │          │ • OPENALGO    │        │ • CHARGE CALC │          │   GENERATOR   │
  │ • ORACLE      │          │               │        │ • DIVERSIFIER │          │ • MARKETPLACE │
@@ -78,7 +78,7 @@ The system coordinates 20 specialized, decoupled agents communicating over an in
 | Agent | Module | Core Functionality |
 | :--- | :--- | :--- |
 | **ZEUS** | `src/agents/zeus_agent.py` | Master strategy aggregation & multi-signal voting coordinator |
-| **TITAN** | `src/agents/titan_agent.py` | 45-indicator algorithmic engine (5m/15m trend, momentum, mean-reversion) |
+| **TITAN** | `src/agents/titan_agent.py` | Timeframe-filtered technical rule engine for 5m/15m signals |
 | **NEXUS** | `src/agents/intraday_regime_agent.py` | Machine-learning regime classifier (Trending, Sideways, Volatile, Risk-Off) |
 | **HERMES** | `src/agents/news_sentiment_agent.py` | Real-time financial NLP sentiment & news impact score |
 | **ORACLE** | `src/agents/oracle_agent.py` | Directional trend velocity predictor: calculates $P(\text{Rise})$ vs $P(\text{Fall})$ |
@@ -224,7 +224,7 @@ alphazero-trading/
 ├── src/
 │   ├── agents/                 # 20 Collaborative Trading Agents
 │   │   ├── zeus_agent.py       # Chief decision & multi-signal coordinator
-│   │   ├── titan_agent.py      # 45-indicator technical voting suite
+│   │   ├── titan_agent.py      # Timeframe-filtered technical voting suite
 │   │   ├── karma_agent.py      # PPO Reinforcement learning agent
 │   │   ├── llm_provider.py     # Universal LLM Gateway (Local + Cloud)
 │   │   └── ...

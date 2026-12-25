@@ -27,7 +27,7 @@ except Exception as e:
     print(f"  ⚠️  yfinance error: {e}")
 
 # ── Test 3: TITAN strategy engine ────────────────────────────
-print("\n[2/4] Testing TITAN 45-strategy engine...")
+print("\n[2/4] Testing TITAN strategy engine...")
 t0 = time.perf_counter()
 try:
     import pandas as pd
@@ -53,7 +53,7 @@ try:
 
     t1 = time.perf_counter()
     ms_per_run = (t1 - t0) / RUNS * 1000
-    print(f"  ✅ 45 strategies × {RUNS} runs = {t1-t0:.2f}s total  ({ms_per_run:.1f}ms per symbol)")
+    print(f"  ✅ {len(engine.strategies)} strategies × {RUNS} runs = {t1-t0:.2f}s total  ({ms_per_run:.1f}ms per symbol)")
     print(f"  ✅ At {ms_per_run:.1f}ms per symbol → 50 symbols = {ms_per_run*50/1000:.2f}s total TITAN time")
 except Exception as e:
     print(f"  ⚠️  TITAN error: {e}")

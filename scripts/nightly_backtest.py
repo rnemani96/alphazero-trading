@@ -8,7 +8,6 @@ Objective: Automatically backtest all benchmark strategies on today's recorded d
 - Updates logs/backtest_results.json
 """
 
-import os
 import sys
 import pandas as pd
 from pathlib import Path
@@ -52,7 +51,21 @@ def run_nightly_backtest():
             if 'Datetime' in df.columns:
                 df = df.set_index('Datetime')
             df.columns = [c.lower() for c in df.columns]
-            
+
+            required = {'open', 'high', 'low', 'close', 'volume'}
+            if not required.issubset(df.columns):
+                logger.debug("Skipping %s: missing OHLCV columns", csv_file)
+                continue
+            df.index = pd.to_datetime(df.index, errors='coerce')
+            df = df.loc[~df.index.isna()]
+            df = df.resample('5min').agg({
+                'open': 'first',
+                'high': 'max',
+                'low': 'min',
+                'close': 'last',
+                'volume': 'sum',
+            }).dropna(subset=['open', 'high', 'low', 'close'])
+
             if 'close' in df.columns and len(df) > 5:
                 data_map[sym] = df
                 symbols.append(sym)
@@ -66,10 +79,10 @@ def run_nightly_backtest():
     logger.info(f"Loaded {len(data_map)} symbols. Running Backtest Engine...")
     
     engine = BacktestEngine()
-    # interval='1m' since recordings are minute-based
+    # Recorded minute bars are aggregated to match TITAN's registered 5m rules.
     results = engine.run(
         symbols=symbols,
-        interval='1m',
+        interval='5m',
         walk_forward=False,
         save=True,
         data_map_override=data_map

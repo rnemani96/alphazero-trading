@@ -43,6 +43,9 @@ _ROOT    = Path(__file__).resolve().parents[1]
 _LOG_DIR = _ROOT / "logs"
 _HTML    = _ROOT / "dashboard" / "alphazero_v5.html"
 _STATIC_DIR = _ROOT / "dashboard" / "static"
+_FRONTEND_DIST = _ROOT / "dashboard" / "frontend" / "dist"
+_FRONTEND_INDEX = _FRONTEND_DIST / "index.html"
+_FRONTEND_ASSETS = _FRONTEND_DIST / "assets"
 
 # ── JSON Safety ───────────────────────────────────────────────────────────────
 class _SafeEncoder(json.JSONEncoder):
@@ -80,6 +83,31 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
     _agents_ref = agents or {}
     _data_fetcher_ref = data_fetcher
     _event_bus_ref = event_bus
+    _ws_clients = set()
+    _ws_clients_lock = threading.Lock()
+
+    def broadcast_ws(payload):
+        with _ws_clients_lock:
+            clients = tuple(_ws_clients)
+        for loop, queue in clients:
+            if loop.is_running():
+                asyncio.run_coroutine_threadsafe(queue.put(payload), loop)
+
+    if _event_bus_ref:
+        try:
+            from src.event_bus.event_bus import EventType
+
+            for event_type in EventType:
+                if event_type == EventType.STATE_UPDATED:
+                    _event_bus_ref.subscribe(event_type, lambda event: broadcast_ws(event.payload))
+                else:
+                    _event_bus_ref.subscribe(
+                        event_type,
+                        lambda event: broadcast_ws({"_dashboard_event": event.to_dict()}),
+                    )
+        except Exception:
+            logger.exception("Unable to subscribe dashboard WebSocket to backend events")
+
     app = FastAPI(title="AlphaZero Capital Dashboard", version="4.0")
     app.add_middleware(
         CORSMiddleware,
@@ -101,11 +129,15 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
         app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
     else:
         logger.warning(f"Static directory not found: {_STATIC_DIR}")
+    if _FRONTEND_ASSETS.exists():
+        app.mount("/assets", StaticFiles(directory=str(_FRONTEND_ASSETS)), name="frontend-assets")
 
 
     # ── Routes ────────────────────────────────────────────────────────────────
     @app.get("/", response_class=HTMLResponse)
     async def root():
+        if _FRONTEND_INDEX.exists():
+            return FileResponse(_FRONTEND_INDEX)
         if _HTML.exists():
             try:
                 return HTMLResponse(content=_HTML.read_text(encoding="utf-8"))
@@ -131,6 +163,7 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
             "next_open": next_market_open().isoformat(),
             "mode": os.getenv('MODE', 'PAPER'),
             "initial_capital": float(os.getenv('INITIAL_CAPITAL', '1000000')),
+            "dashboard_auth_required": bool(os.getenv("DASHBOARD_SECRET")),
             "agents": agent_statuses,
             "timestamp": datetime.now().isoformat(),
         })
@@ -141,8 +174,7 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
     @app.get("/api/universe")
     async def universe():
         symbols = get_nifty500_symbols()
-        # Format for frontend: {s: symbol, n: name, sec: sector, base: price}
-        # For now just return symbols, or more metadata if available
+        # Return identifiers and sector metadata; prices come from live quotes/candles.
         from src.data.universe import get_sector
         universe_data = []
         for s in symbols[:100]: # Limit to top 100 for dashboard performance
@@ -150,7 +182,6 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                 "s": s,
                 "n": s.replace("-", " ").title(),
                 "sec": get_sector(s),
-                "base": 1000 # Default base price
             })
         return JSONResponse(universe_data)
 
@@ -163,8 +194,11 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
     @app.get("/api/sources")
     async def sources():
         return JSONResponse([
-            {"id": "upstox", "name": "Upstox", "status": "LIVE" if os.getenv("UPSTOX_ACCESS_TOKEN") else "OFFLINE", "icon": "🚀"},
-            {"id": "openalgo", "name": "OpenAlgo", "status": "LIVE" if os.getenv("OPENALGO_KEY") else "OFFLINE", "icon": "⚡"},
+            {"id": "upstox", "name": "Upstox", "status": "LIVE" if (
+                os.getenv("UPSTOX_ACCESS_TOKEN")
+                or (os.getenv("UPSTOX_API_KEY") and os.getenv("UPSTOX_API_SECRET"))
+            ) else "OFFLINE", "icon": "🚀"},
+            {"id": "openalgo", "name": "OpenAlgo", "status": "LIVE" if os.getenv("OPENALGO_API_KEY") or os.getenv("OPENALGO_KEY") else "OFFLINE", "icon": "⚡"},
             {"id": "yfinance", "name": "Yahoo Finance", "status": "LIVE", "icon": "📊"},
             {"id": "nse", "name": "NSE Direct", "status": "LIVE", "icon": "🏛️"},
         ])
@@ -174,10 +208,7 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
         guardian = _agents_ref.get('GUARDIAN')
         if guardian and hasattr(guardian, 'get_strategy_stats'):
             return JSONResponse(guardian.get_strategy_stats())
-        return JSONResponse({
-            "T1": {"win_rate": 65, "total_pnl": 4500, "trades": 12},
-            "M1": {"win_rate": 58, "total_pnl": 2100, "trades": 8}
-        })
+        return JSONResponse({})
 
     @app.post("/api/chat")
     async def chat_endpoint(request: Request):
@@ -200,7 +231,14 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
     async def evaluation_stats():
         if _agents_ref.get('LENS'):
             return JSONResponse(_agents_ref['LENS'].get_performance_summary())
-        return JSONResponse({"win_rate": 0.58, "total_evaluated": 142})
+        return JSONResponse({
+            "win_rate": 0,
+            "total_evaluated": 0,
+            "wins": 0,
+            "losses": 0,
+            "total_points": 0,
+            "by_regime": {},
+        })
 
     @app.get("/evaluation/history")
     async def evaluation_history(limit: int = 30):
@@ -243,6 +281,8 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
 
     @app.post("/api/command")
     async def command(payload: dict):
+        from dotenv import load_dotenv
+        load_dotenv()
         # Security: require DASHBOARD_SECRET token in every command payload
         _secret = os.getenv("DASHBOARD_SECRET", "")
         if _secret and payload.get("auth_token", "") != _secret:
@@ -255,6 +295,12 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
         elif cmd in ("resume", "/resume"):
             if guardian: guardian.resume()
             return {"result": "Resumed"}
+
+        if cmd in {"set_qty", "set_sl", "force_sell"} and os.getenv("MODE", "PAPER").upper() == "LIVE":
+            raise HTTPException(
+                status_code=409,
+                detail="Dashboard position edits are disabled in LIVE mode; no broker order was sent.",
+            )
             
         from src.risk.active_portfolio import get_active_portfolio
         ap = get_active_portfolio()
@@ -326,19 +372,12 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
         await websocket.accept()
         loop = asyncio.get_running_loop()
         update_queue = asyncio.Queue()
-
-        def on_state_updated(event):
-            asyncio.run_coroutine_threadsafe(update_queue.put(event.payload), loop)
-
-        if _event_bus_ref:
-            try:
-                from src.event_bus.event_bus import EventType
-                _event_bus_ref.subscribe(EventType.STATE_UPDATED, on_state_updated)
-            except Exception as e:
-                logger.debug(f"Failed to subscribe WS: {e}")
+        client = (loop, update_queue)
+        with _ws_clients_lock:
+            _ws_clients.add(client)
 
         # Push an initial state so frontend displays immediately
-        await update_queue.put(None)
+        update_queue.put_nowait(None)
 
         try:
             while True:
@@ -354,6 +393,13 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                     if update_task in done:
                         event_payload = update_task.result()
                         receive_task.cancel()
+
+                        if event_payload and "_dashboard_event" in event_payload:
+                            await websocket.send_text(_safe_json_dumps({
+                                "type": "event",
+                                "event": event_payload["_dashboard_event"],
+                            }))
+                            continue
                         
                         if event_payload is None:
                             status_data = _load_json("status.json", {})
@@ -377,9 +423,10 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                             "system": {
                                 "status": "RUNNING", "mode": os.getenv('MODE', 'PAPER'),
                                 "initial_capital": float(os.getenv('INITIAL_CAPITAL', '1000000')),
+                                "dashboard_auth_required": bool(os.getenv("DASHBOARD_SECRET")),
                                 "timestamp": datetime.now().isoformat(), "agents": agent_statuses,
                             },
-                            "regime": status_data.get("regime", "TRENDING"),
+                            "regime": status_data.get("regime", "NEUTRAL"),
                             "sentiment": status_data.get("sentiment", 0.5),
                             "positions": list(status_data.get("positions", {}).values()) if isinstance(status_data.get("positions"), dict) else status_data.get("positions", []),
                             "picks": status_data.get("picks", []),
@@ -409,6 +456,8 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                     logger.debug(f"WS loop item error: {e}")
                     break
         finally:
+            with _ws_clients_lock:
+                _ws_clients.discard(client)
             try:
                 await websocket.close()
             except Exception:

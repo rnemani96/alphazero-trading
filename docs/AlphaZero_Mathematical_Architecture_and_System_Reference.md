@@ -23,7 +23,7 @@ AlphaZero Capital is an institutional-grade, multi-agent quantitative trading ec
 │  DATA LAYER  │             │ INTELLIGENCE │              │  EXECUTION   │
 │ MultiSource  │             │    LAYER     │              │   & RISK     │
 ├──────────────┤             ├──────────────┤              ├──────────────┤
-│ • Upstox API │             │ • TITAN (45) │              │ • GUARDIAN   │
+│ • Upstox API │             │ • TITAN (44 registered rules) │       │ • GUARDIAN   │
 │ • OpenAlgo   │             │ • NEXUS      │              │ • MERCURY    │
 │ • yfinance   │             │ • ORACLE V2  │              │ • ActivePort │
 │ • NSE Direct │             │ • SHADOW     │              │ • Zero-Loss  │
@@ -167,7 +167,7 @@ $$\text{Confidence}_{\text{Ensemble}} = w_{\text{ORACLE}} \cdot C_{\text{ORACLE}
 Default weights:
 - $w_{\text{ORACLE}} = 0.35$ (LightGBM gradient-boosted trees)
 - $w_{\text{LSTM}} = 0.35$ (Bi-directional LSTM temporal sequence network)
-- $w_{\text{TITAN}} = 0.30$ (45-indicator technical rule base)
+- $w_{\text{TITAN}} = 0.30$ (timeframe-filtered technical rule base)
 
 #### Democratic Agreement Multiplier:
 - $3/3$ Unanimous agreement: $\text{Confidence} \times 1.10$
@@ -261,7 +261,7 @@ AlphaZero auto-detects and connects to local inference servers running on the tr
 | **ZEUS** | `src/agents/zeus_agent.py` | System health supervisor & heartbeat | Process watchdog, memory telemetry, soft restart |
 | **SENTINEL**| `src/agents/sentinel.py` | Data integrity watchdog & circuit breaker | Gap detection, outlier Z-scoring, staleness check |
 | **NEXUS** | `src/agents/intraday_regime_agent.py` | Market regime classifier | XGBoost + rule base (PCR, Breadth, VIX, Dispersion) |
-| **TITAN** | `src/agents/titan_agent.py` | 45-strategy technical signal generator | Parallel indicator voting, Candlestick patterns, ATR |
+| **TITAN** | `src/agents/titan_agent.py` | Timeframe-filtered technical signal generator (44 registered rules) | Parallel indicator voting, Candlestick patterns, ATR |
 | **ORACLE** | `src/agents/oracle_agent.py` | Macroeconomic & volatility gatekeeper | India VIX regression, FII/DII flow acceleration |
 | **ORACLE_V2** | `src/agents/oracle_v2.py` | Machine learning classifier | LightGBM tree ensemble across 22 technical features |
 | **SHADOW_LSTM**| `src/agents/lstm_agent.py` | Temporal price sequence model | Bi-LSTM neural memory on 60-bar normalized returns |

@@ -1735,7 +1735,7 @@ def _run_iteration():
         try:
             # Pass multi-agent scores to TITAN for internal boosting
             # CRITICAL FIX: Pass the historical DataFrames (mdata_15m_history) rather than snapshots
-            # This unlocks the 45-strategy engine in src/titan.py
+            # This enables the registered-rule engine in src/titan.py
             # ── Requirement #9: Pattern Recognition (LSTM) ──
             lstm_scores = {}
             if agents.get('SHADOW_LSTM'):

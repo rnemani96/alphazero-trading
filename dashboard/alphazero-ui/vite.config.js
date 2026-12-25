@@ -1,9 +1,9 @@
 // dashboard/alphazero-ui/vite.config.js
-// FIX: proxy target changed from :8000 to :8000 (explicit, matches settings.py)
-// This was already correct but made explicit here.
+// The development proxy and backend dashboard use the configured backend port.
 
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import process from 'node:process'
 
 // Backend port must match BACKEND_PORT in config/settings.py (default: 8001)
 const BACKEND_PORT = parseInt(process.env.VITE_BACKEND_PORT || '8001')

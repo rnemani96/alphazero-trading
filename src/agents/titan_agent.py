@@ -1,8 +1,8 @@
 """
-TITAN Agent — 45-Strategy Signal Engine
+TITAN Agent — Strategy Signal Engine
 src/agents/titan_agent.py
 
-Runs all 45 strategies defined in src/titan.py in one batch, then:
+Runs the timeframe-eligible strategies defined in src/titan.py in one batch, then:
   1. Aggregates per-regime weights (TRENDING / SIDEWAYS / VOLATILE / RISK_OFF)
   2. Computes weighted confidence score 0–1 for each symbol
   3. Emits only signals that exceed the minimum confidence threshold
@@ -161,7 +161,7 @@ class TitanAgent(BaseAgent):
     ) -> List[Dict[str, Any]]:
 
         """
-        Run all 45 strategies over market_data and return actionable signals.
+        Run eligible strategies over market_data and return actionable signals.
 
         Args:
             market_data  : {symbol: indicator_dict}
@@ -571,6 +571,8 @@ class TitanAgent(BaseAgent):
             self.strategy_win_rates[strategy_id]['wins'] += 1
 
     def get_stats(self) -> Dict[str, Any]:
+        if self._engine is None:
+            self._engine = _get_engine()
         total_pred = sum(v['total'] for v in self.strategy_win_rates.values())
         total_wins  = sum(v['wins']  for v in self.strategy_win_rates.values())
         return {
@@ -578,7 +580,7 @@ class TitanAgent(BaseAgent):
             'active':            self.is_active,
             'signals_generated': self.signals_generated,
             'signals_emitted':   self.signals_emitted,
-            'strategy_count':    45,
+            'strategy_count':    len(self._engine.strategies) if self._engine else 0,
             'overall_win_rate':  round(total_wins / max(total_pred, 1), 3),
             'kpi':               'Signal precision > 58%',
             'last_activity':     self.last_activity,

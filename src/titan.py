@@ -1,6 +1,6 @@
 """
 TITAN — Strategy Execution Agent
-Runs all 45 strategies in parallel, computes signals + confidence.
+Runs registered strategies in parallel, computes signals + confidence.
 Every strategy publishes: {signal: -1/0/+1, confidence: 0-1, reason: str}
 """
 
@@ -27,7 +27,7 @@ class Signal:
 
 class TitanStrategyEngine:
     """
-    Runs all 45 strategy modules on a feature-complete candle DataFrame.
+    Runs registered strategy modules on a feature-complete candle DataFrame.
     Usage:
         titan = TitanStrategyEngine()
         signals = titan.compute_all(df, symbol="RELIANCE")
@@ -55,13 +55,12 @@ class TitanStrategyEngine:
     def _register_all_strategies(self):
         """Return list of (id, name, category, timeframe, fn) tuples."""
         return [
-            # ── Category A: Trend Following (12) ──────────────────────────
+            # ── Category A: Trend Following (11) ──────────────────────────
             ("T1",  "EMA Cross Classic",       "Trend",          "15m+1D", self.t1_ema_cross),
             ("T2",  "Triple EMA (TEMA)",        "Trend",          "15m",    self.t2_triple_ema),
             ("T3",  "Supertrend Follower",      "Trend",          "15m+1D", self.t3_supertrend),
             ("T4",  "MACD Momentum",            "Trend",          "1D",     self.t4_macd),
             ("T5",  "ADX Trend Strength",       "Trend",          "1D",     self.t5_adx),
-            ("T6",  "Parabolic SAR",            "Trend",          "5m",     self.t6_psar),
             ("T7",  "Donchian Breakout",        "Trend",          "1D",     self.t7_donchian),
             ("T8",  "Hull Moving Average",      "Trend",          "15m",    self.t8_hma),
             ("T9",  "Ichimoku Cloud",           "Trend",          "1D",     self.t9_ichimoku),
@@ -88,10 +87,9 @@ class TitanStrategyEngine:
             ("B6",  "Flag Pattern",             "Breakout",       "1D",     self.b6_flag),
             ("B7",  "Cup and Handle",           "Breakout",       "1D",     self.b7_cup),
             ("B8",  "Volatility Squeeze BO",    "Breakout",       "15m",    self.b8_squeeze_bo),
-            # ── Category D: VWAP (5) ──────────────────────────────────────
+            # ── Category D: VWAP (4) ──────────────────────────────────────
             ("V1",  "VWAP Cross",               "VWAP",           "5m",     self.v1_vwap_cross),
             ("V2",  "VWAP Deviation",           "VWAP",           "5m",     self.v2_vwap_dev),
-            ("V3",  "VWAP Anchored",            "VWAP",           "5m",     self.v3_vwap_anchored),
             ("V4",  "VWAP Bands",               "VWAP",           "5m",     self.v4_vwap_bands),
             ("V5",  "VWAP Slope",               "VWAP",           "5m",     self.v5_vwap_slope),
             # ── Category E: Volume (5) ────────────────────────────────────
@@ -100,12 +98,9 @@ class TitanStrategyEngine:
             ("VL3", "Accumulation/Distribution","Volume",         "1D",     self.vl3_adl),
             ("VL4", "Chaikin Money Flow",       "Volume",         "15m",    self.vl4_cmf),
             ("VL5", "Volume Profile",           "Volume",         "1D",     self.vl5_volume_profile),
-            # ── Category F: Statistical (5) ───────────────────────────────
-            ("S1",  "Pairs Trading",            "Statistical",    "1D",     self.s1_pairs),
-            ("S2",  "Gap Fill",                 "Statistical",    "15m",    self.s2_gap),
-            ("S3",  "Opening Range Bias",       "Statistical",    "15m",    self.s3_orb2),
+            # ── Category F: Statistical (2) ───────────────────────────────
             ("S4",  "Seasonal Pattern",         "Statistical",    "1D",     self.s4_seasonal),
-            ("S5",  "Event Momentum",           "Statistical",    "1D",     self.s5_event),
+            ("S5",  "RSI Momentum Burst",       "Statistical",    "1D",     self.s5_rsi_momentum),
             # ── Category G: Candlestick Patterns (4) ──────────────────────
             ("G1",  "Hammer / Shooting Star",   "Price Action",   "15m",    self.g1_hammer),
             ("G2",  "Engulfing Reversal",       "Price Action",   "15m",    self.g2_engulfing),
@@ -127,6 +122,24 @@ class TitanStrategyEngine:
         if col not in df.columns or df.empty:
             return None
         return df[col].iloc[-1]
+
+    @staticmethod
+    def prepare_frame(df: pd.DataFrame) -> pd.DataFrame:
+        """Attach the candle-pattern features consumed by the registered rules."""
+        pattern_columns = {
+            "is_hammer", "is_shooting_star", "is_bull_engulfing",
+            "is_bear_engulfing", "is_morning_star", "is_evening_star", "is_doji",
+        }
+        required = {"open", "high", "low", "close", "volume"}
+        if pattern_columns.issubset(df.columns) or not required.issubset(df.columns):
+            return df
+
+        from src.data.indicators import IndicatorEngine
+
+        valid = df.dropna(subset=list(required))
+        prepared = IndicatorEngine(valid).add_candlestick().build()
+        prepared.index = valid.index
+        return prepared
 
     def _compute_base(self, df: pd.DataFrame, symbol: str = "") -> dict:
         """Compute all base indicators using optimized per-symbol params if available."""
@@ -227,7 +240,7 @@ class TitanStrategyEngine:
     # ── Individual Strategy Functions ────────────────────────────────────────
 
     def t1_ema_cross(self, df, ind):
-        e20, e50, c = ind.get("ema20"), ind.get("ema50"), ind.get("close")
+        e20, e50 = ind.get("ema20"), ind.get("ema50")
         if e20 is None or len(e20) < 2: return Signal("T1","EMA Cross Classic","Trend",0,0.0,"Insufficient data","15m+1D",{})
         cross_up   = e20[-1] > e50[-1] and e20[-2] <= e50[-2]
         cross_down = e20[-1] < e50[-1] and e20[-2] >= e50[-2]
@@ -241,7 +254,7 @@ class TitanStrategyEngine:
         return Signal("T1","EMA Cross Classic","Trend", sig, 0.40 + min(0.25, gap*3), f"EMA20 {'above' if above else 'below'} EMA50 (no fresh cross)","15m+1D",{"ema20":e20[-1],"ema50":e50[-1]})
 
     def t2_triple_ema(self, df, ind):
-        e9, e20, e50, c = ind.get("ema9"), ind.get("ema20"), ind.get("ema50"), ind.get("close")
+        e9, e20, e50 = ind.get("ema9"), ind.get("ema20"), ind.get("ema50")
         if e9 is None: return Signal("T2","Triple EMA","Trend",0,0.0,"Insufficient data","15m",{})
         aligned_bull = e9[-1] > e20[-1] > e50[-1]
         aligned_bear = e9[-1] < e20[-1] < e50[-1]
@@ -286,19 +299,6 @@ class TitanStrategyEngine:
         if strong and ndi[-1] > pdi[-1]:
             return Signal("T5","ADX Trend Strength","Trend",-1, 0.80 if very_strong else 0.65, f"ADX={adx[-1]:.1f} strong downtrend. -DI>+DI","1D",{"adx":adx[-1]})
         return Signal("T5","ADX Trend Strength","Trend",0, 0.30, f"ADX={adx[-1]:.1f} weak/no trend","1D",{"adx":adx[-1]})
-
-    def t6_psar(self, df, ind):
-        c = ind.get("close"); h = ind.get("high"); l = ind.get("low")
-        if c is None or len(c) < 5: return Signal("T6","Parabolic SAR","Trend",0,0.0,"Insufficient data","15m",{})
-        # Simplified: PSAR is above/below price based on recent trend
-        recent_high = np.max(h[-5:]) if len(h) >= 5 else h[-1]
-        recent_low  = np.min(l[-5:]) if len(l) >= 5 else l[-1]
-        bullish = c[-1] > (recent_high + recent_low) / 2
-        v = ind.get("volume"); avg_v = np.mean(v[-10:]) if v is not None and len(v) >= 10 else 1
-        vol_conf = v[-1] > avg_v * 1.1 if v is not None else False
-        sig = 1 if bullish else -1
-        conf = 0.62 if vol_conf else 0.48
-        return Signal("T6","Parabolic SAR","Trend",sig,conf,f"SAR {'below' if bullish else 'above'} price. Vol {'confirmed' if vol_conf else 'weak'}","15m",{})
 
     def t7_donchian(self, df, ind):
         c = ind.get("close"); h = ind.get("high"); l = ind.get("low")
@@ -383,7 +383,7 @@ class TitanStrategyEngine:
         return Signal("M1","RSI Reversal","Mean Reversion",0,0.25,f"RSI={r:.1f} neutral zone","15m",{"rsi":r})
 
     def m2_bb(self, df, ind):
-        c = ind.get("close"); bb_up = ind.get("bb_up"); bb_lo = ind.get("bb_lo"); bb_mid = ind.get("bb_mid")
+        c = ind.get("close"); bb_up = ind.get("bb_up"); bb_lo = ind.get("bb_lo")
         if bb_up is None: return Signal("M2","BB Bounce","Mean Reversion",0,0.0,"No BB","15m",{})
         pct_b = (c[-1] - bb_lo[-1]) / max(bb_up[-1] - bb_lo[-1], 1)
         if pct_b < 0.05:  return Signal("M2","BB Bounce","Mean Reversion",1,0.72,f"Price at lower BB band — bounce expected. %B={pct_b:.2f}","15m",{"pct_b":pct_b})
@@ -568,9 +568,6 @@ class TitanStrategyEngine:
         if dev_pct < -1.5: return Signal("V2","VWAP Deviation","VWAP",1,0.68,f"Price {dev_pct:.2f}% below VWAP — bounce zone","15m",{"dev":dev_pct})
         return Signal("V2","VWAP Deviation","VWAP",0,0.30,f"Normal VWAP deviation {dev_pct:.2f}%","15m",{"dev":dev_pct})
 
-    def v3_vwap_anchored(self, df, ind):
-        return self.v1_vwap_cross(df, ind)  # simplified
-
     def v4_vwap_bands(self, df, ind):
         c = ind.get("close"); vwap = ind.get("vwap")
         if vwap is None: return Signal("V4","VWAP Bands","VWAP",0,0.0,"No VWAP","15m",{})
@@ -633,38 +630,28 @@ class TitanStrategyEngine:
         if c[-1] < poc_price * 0.998: return Signal("VL5","Volume Profile","Volume",-1,0.62,f"Price below POC ({poc_price:.2f}) — selling zone","1D",{"poc":poc_price})
         return Signal("VL5","Volume Profile","Volume",0,0.30,"At POC","1D",{})
 
-    def s1_pairs(self, df, ind):
-        # Statistical: use z-score of price vs own mean
-        return self.m9_zscore(df, ind)
-
-    def s2_gap(self, df, ind):
-        c = ind.get("close"); h = ind.get("high"); l = ind.get("low")
-        if c is None or len(c) < 2: return Signal("S2","Gap Fill","Statistical",0,0.0,"Need data","15m",{})
-        gap = (c[-1] - c[-2]) / c[-2] * 100
-        if gap > 0.5:  return Signal("S2","Gap Fill","Statistical",-1,0.58,f"Gap up {gap:.2f}% — fade/fill expected","15m",{"gap":gap})
-        if gap < -0.5: return Signal("S2","Gap Fill","Statistical",1,0.58,f"Gap down {gap:.2f}% — fill rally expected","15m",{"gap":gap})
-        return Signal("S2","Gap Fill","Statistical",0,0.28,"No significant gap","15m",{})
-
-    def s3_orb2(self, df, ind):
-        return self.b1_orb(df, ind)
-
     def s4_seasonal(self, df, ind):
-        import datetime
-        now = datetime.datetime.now()
+        try:
+            if isinstance(df.index[-1], (int, float, np.integer, np.floating)):
+                raise ValueError("Historical date index required")
+            date = pd.Timestamp(df.index[-1])
+        except (IndexError, TypeError, ValueError):
+            return Signal("S4", "Seasonal Pattern", "Statistical", 0, 0.0, "Historical date index required", "1D", {})
+        if pd.isna(date) or date.year < 1900:
+            return Signal("S4", "Seasonal Pattern", "Statistical", 0, 0.0, "Historical date index required", "1D", {})
         # India: Budget rally Jan-Feb, results season Apr/Oct
         bull_months = {1, 2, 4, 10, 11}
-        sig = 1 if now.month in bull_months else 0
-        return Signal("S4","Seasonal Pattern","Statistical",sig,0.45,f"Month={now.month} {'seasonal bull' if sig>0 else 'neutral season'}","1D",{})
+        sig = 1 if date.month in bull_months else 0
+        return Signal("S4","Seasonal Pattern","Statistical",sig,0.45,f"Month={date.month} {'seasonal bull' if sig>0 else 'neutral season'}","1D",{})
 
-    def s5_event(self, df, ind):
-        rsi = ind.get("rsi"); macd_h = ind.get("macd_hist")
-        if rsi is None: return Signal("S5","Event Momentum","Statistical",0,0.0,"Need data","1D",{})
-        # Simplified: momentum burst detection
-        if rsi is not None and len(rsi) >= 3:
+    def s5_rsi_momentum(self, df, ind):
+        rsi = ind.get("rsi")
+        if rsi is None: return Signal("S5","RSI Momentum Burst","Statistical",0,0.0,"Need RSI data","1D",{})
+        if len(rsi) >= 3:
             rsi_surge = rsi[-1] - rsi[-3]
-            if rsi_surge > 10: return Signal("S5","Event Momentum","Statistical",1,0.65,f"RSI surge +{rsi_surge:.1f} in 3 bars — event momentum","1D",{"rsi_surge":rsi_surge})
-            if rsi_surge < -10: return Signal("S5","Event Momentum","Statistical",1,0.65,f"RSI drop {rsi_surge:.1f} in 3 bars — event selloff","1D",{"rsi_surge":rsi_surge})
-        return Signal("S5","Event Momentum","Statistical",0,0.28,"No momentum event","1D",{})
+            if rsi_surge > 10: return Signal("S5","RSI Momentum Burst","Statistical",1,0.65,f"RSI surge +{rsi_surge:.1f} in 3 bars","1D",{"rsi_surge":rsi_surge})
+            if rsi_surge < -10: return Signal("S5","RSI Momentum Burst","Statistical",-1,0.65,f"RSI drop {rsi_surge:.1f} in 3 bars","1D",{"rsi_surge":rsi_surge})
+        return Signal("S5","RSI Momentum Burst","Statistical",0,0.28,"No RSI momentum burst","1D",{})
 
     # ── Category G: Candlestick Patterns ──────────────────────────────────
 
@@ -674,7 +661,7 @@ class TitanStrategyEngine:
             return Signal("G1","Hammer/ShootingStar","Price Action",0,0.0,"No pattern","15m",{})
         
         is_hammer = df['is_hammer'].iloc[-1]
-        c = ind.get("close"); rsi = ind.get("rsi")
+        rsi = ind.get("rsi")
         if is_hammer:
             # Hammer is bullish reversal if RSI was low
             conf = 0.72 if (rsi is not None and rsi[-1] < 40) else 0.55
@@ -710,26 +697,33 @@ class TitanStrategyEngine:
     # ── Master runner ─────────────────────────────────────────────────────────
 
     def compute_all(self, df: pd.DataFrame, symbol: str = "", regime: str = "TRENDING", timeframe: Optional[str] = None) -> list[Signal]:
-        """Run all 45 strategies. Returns list of Signal objects."""
+        """Run registered strategies. Returns non-neutral Signal objects."""
         if df.empty or len(df) < 5:
             logger.warning(f"TITAN: insufficient data for {symbol}")
             return []
 
+        df = self.prepare_frame(df)
+        if len(df) < 5:
+            return []
         ind = self._compute_base(df, symbol=symbol)
-        signals = []
+        entries = self._compute_entries(df, ind, symbol, regime, timeframe)
+        signals = [signal for _, signal in entries]
+        logger.info(f"TITAN [{symbol}]: {len(signals)} signals from {len(self.strategies)} strategies")
+        return signals
+
+    def _compute_entries(self, df, ind, symbol="", regime="TRENDING", timeframe=None):
+        """Shared signal runner used by live execution and historical evaluation."""
+        entries = []
         for sid, name, cat, tf, fn in self.strategies:
-            # Timeframe filter (e.g. only run '5m' strategies)
-            if timeframe and timeframe not in tf:
+            if timeframe and timeframe not in tf.split("+"):
                 continue
             try:
                 sig = fn(df, ind)
-                if sig.signal != 0:  # Only non-neutral signals
-                    signals.append(sig)
+                if sig.signal != 0:
+                    entries.append((sid, sig))
             except Exception as e:
                 logger.debug(f"TITAN strategy {sid} error: {e}")
-
-        logger.info(f"TITAN [{symbol}]: {len(signals)} signals from {len(self.strategies)} strategies")
-        return signals
+        return entries
 
     def get_consensus(self, signals: list[Signal], min_confidence: float = 0.55) -> dict:
         """Aggregate signals into a single consensus decision."""
