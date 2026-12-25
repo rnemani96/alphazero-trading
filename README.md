@@ -63,7 +63,7 @@ Train and evaluate the OHLCV-derived candlestick model on the same downloaded da
 .\.venv\Scripts\python.exe scripts\train_candlestick_pattern_model.py
 ```
 
-This writes labeled samples to `data\training_data`, a chronological validation/test report to `data\backtests`, and a research-only model artifact to `models`. Candle pattern labels are computed from historical OHLCV; the artifact is not connected to order execution and remains non-actionable until an untouched holdout supports it.
+This writes labeled samples to `data\training_data`, a validation/test report to `data\backtests`, and a research-only model artifact to `models`. Symbols are assigned to disjoint train/validation/test groups stratified by current broad sector (target 50%/25%/25%); the groups also use chronological windows. Sectors with fewer than three constituents cannot have a distinct stock in all three groups. Candle pattern labels are computed from historical OHLCV; the artifact is not connected to order execution and remains non-actionable until an untouched holdout supports it.
 
 To scan the latest completed daily bars with ₹100,000 of **paper** capital:
 

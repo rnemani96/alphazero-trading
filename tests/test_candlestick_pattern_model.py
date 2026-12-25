@@ -5,14 +5,17 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from scripts.train_candlestick_pattern_model import split_samples
 from src.agents.candlestick_pattern_model import (
     ALL_FEATURES,
     build_labeled_samples,
     build_pattern_features,
     CandlestickPatternPredictor,
 )
-from scripts.train_candlestick_pattern_model import _cluster_edge_ci
+from scripts.train_candlestick_pattern_model import (
+    _cluster_edge_ci,
+    assign_symbols_by_sector,
+    split_samples,
+)
 
 
 def make_ohlcv(rows=140):
@@ -67,13 +70,56 @@ class CandlestickFeatureTests(unittest.TestCase):
             build_labeled_samples(make_ohlcv(), horizon=0)
 
     def test_split_purges_forward_labels_that_cross_boundary(self):
+        symbol_splits = assign_symbols_by_sector(
+            {"A": "IT", "B": "IT", "C": "IT"}
+        )
+        train_symbol = next(
+            symbol for symbol, split in symbol_splits.items() if split == "train"
+        )
         samples = pd.DataFrame({
-            "signal_date": pd.to_datetime(["2018-12-20", "2018-12-27", "2020-01-03"]),
-            "exit_date": pd.to_datetime(["2018-12-28", "2019-01-04", "2020-01-10"]),
+            "symbol": [train_symbol, train_symbol],
+            "sector": ["IT", "IT"],
+            "signal_date": pd.to_datetime(["2018-12-20", "2018-12-27"]),
+            "exit_date": pd.to_datetime(["2018-12-28", "2019-01-04"]),
         })
         train = split_samples(samples, "train")
         self.assertEqual(len(train), 1)
         self.assertEqual(train.iloc[0]["signal_date"], pd.Timestamp("2018-12-20"))
+
+    def test_sector_groups_are_disjoint_and_balanced_where_possible(self):
+        sector_by_symbol = {
+            "IT1": "IT",
+            "IT2": "IT",
+            "IT3": "IT",
+            "IT4": "IT",
+            "BANK1": "BANKING",
+            "BANK2": "BANKING",
+        }
+        split = assign_symbols_by_sector(sector_by_symbol)
+        groups = {
+            name: {symbol for symbol, assigned in split.items() if assigned == name}
+            for name in ("train", "validation", "test")
+        }
+
+        self.assertFalse(groups["train"] & groups["validation"])
+        self.assertFalse(groups["train"] & groups["test"])
+        self.assertFalse(groups["validation"] & groups["test"])
+        self.assertEqual(
+            sum(split[symbol] == "train" for symbol in ("IT1", "IT2", "IT3", "IT4")),
+            2,
+        )
+        self.assertEqual(
+            sum(split[symbol] == "validation" for symbol in ("IT1", "IT2", "IT3", "IT4")),
+            1,
+        )
+        self.assertEqual(
+            sum(split[symbol] == "test" for symbol in ("IT1", "IT2", "IT3", "IT4")),
+            1,
+        )
+        self.assertEqual(
+            sum(split[symbol] == "train" for symbol in ("BANK1", "BANK2")),
+            1,
+        )
 
     def test_cluster_interval_tracks_pooled_edge_not_unweighted_clusters(self):
         samples = pd.DataFrame(

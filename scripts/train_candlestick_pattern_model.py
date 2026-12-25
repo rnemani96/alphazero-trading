@@ -13,7 +13,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -32,6 +32,7 @@ from src.agents.candlestick_pattern_model import (  # noqa: E402
 DATA_DIR = ROOT / "data" / "raw" / "historical_nse_daily_2010_2026"
 PRICE_DIR = DATA_DIR / "prices"
 MANIFEST_PATH = DATA_DIR / "manifest.json"
+SECTOR_MAP_PATH = DATA_DIR / "sector_map.json"
 SAMPLE_PATH = ROOT / "data" / "training_data" / "candlestick_samples.csv.gz"
 REPORT_PATH = ROOT / "data" / "backtests" / "candlestick_pattern_report.json"
 MODEL_PATH = ROOT / "models" / "candlestick_pattern_model.joblib"
@@ -41,6 +42,7 @@ ROUND_TRIP_COST = 0.003
 THRESHOLDS = tuple(float(value) for value in np.arange(0.50, 0.86, 0.05))
 MIN_VALIDATION_SIGNALS = 100
 RANDOM_SEED = 20261225
+SYMBOL_SPLIT_SEED = 20261226
 TUNING_GRID = (
     {"learning_rate": 0.03, "max_leaf_nodes": 7},
     {"learning_rate": 0.03, "max_leaf_nodes": 15},
@@ -61,6 +63,91 @@ def _safe_symbol_file(symbol: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", symbol.upper())
 
 
+def load_sector_map(symbols: Sequence[str]) -> Dict[str, str]:
+    if SECTOR_MAP_PATH.exists():
+        snapshot = json.loads(SECTOR_MAP_PATH.read_text(encoding="utf-8"))
+        mapping = snapshot.get("symbols", {})
+        missing = sorted(set(symbols) - set(mapping))
+        if missing:
+            raise ValueError(f"Sector snapshot missing symbols: {missing}")
+        return {symbol: str(mapping[symbol]) for symbol in symbols}
+
+    from src.data.universe import get_sector_map
+
+    current_mapping = get_sector_map()
+    mapping = {
+        symbol: str(current_mapping.get(symbol, "OTHER") or "OTHER")
+        for symbol in symbols
+    }
+    snapshot = {
+        "source": "current NSE-derived broad-sector mapping",
+        "classification_date": datetime.now().date().isoformat(),
+        "symbols": mapping,
+        "warning": "Current classifications are not point-in-time historical sector data.",
+    }
+    SECTOR_MAP_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SECTOR_MAP_PATH.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+    return mapping
+
+
+def assign_symbols_by_sector(
+    sector_by_symbol: Mapping[str, str],
+    seed: int = SYMBOL_SPLIT_SEED,
+) -> Dict[str, str]:
+    """Assign disjoint symbols to 50/25/25 train/validation/test groups."""
+    by_sector: Dict[str, List[str]] = {}
+    for symbol, sector in sector_by_symbol.items():
+        by_sector.setdefault(str(sector or "OTHER"), []).append(str(symbol))
+
+    assigned: Dict[str, str] = {}
+    totals = {"train": 0, "validation": 0, "test": 0}
+    weights = {"train": 0.50, "validation": 0.25, "test": 0.25}
+    for sector_index, (sector, sector_symbols) in enumerate(sorted(by_sector.items())):
+        ordered = sorted(sector_symbols)
+        sector_seed = seed + sum((index + 1) * ord(char) for index, char in enumerate(sector))
+        rng = np.random.default_rng(sector_seed)
+        shuffled = [ordered[index] for index in rng.permutation(len(ordered))]
+        count = len(shuffled)
+
+        if count == 1:
+            allocation = {"train": 1, "validation": 0, "test": 0}
+        elif count == 2:
+            heldout = "validation" if totals["validation"] <= totals["test"] else "test"
+            allocation = {"train": 1, "validation": 0, "test": 0}
+            allocation[heldout] = 1
+        elif count == 3:
+            allocation = {"train": 1, "validation": 1, "test": 1}
+        else:
+            exact = {name: count * weight for name, weight in weights.items()}
+            allocation = {name: int(np.floor(value)) for name, value in exact.items()}
+            remainder = count - sum(allocation.values())
+            priority = {name: exact[name] - allocation[name] for name in weights}
+            while remainder:
+                tied = [
+                    name for name in weights
+                    if priority[name] == max(priority.values())
+                ]
+                tied.sort(key=lambda name: (totals[name] / weights[name], name))
+                chosen = tied[0]
+                allocation[chosen] += 1
+                priority[chosen] = -1
+                remainder -= 1
+
+        offset = 0
+        for name in ("train", "validation", "test"):
+            group_symbols = shuffled[offset:offset + allocation[name]]
+            offset += allocation[name]
+            totals[name] += len(group_symbols)
+            for symbol in group_symbols:
+                assigned[symbol] = name
+        if offset != count:
+            raise AssertionError(f"Sector split did not assign all symbols in {sector}")
+
+    if set(assigned) != set(sector_by_symbol):
+        raise AssertionError("Sector split did not assign the complete symbol universe")
+    return assigned
+
+
 def load_samples() -> pd.DataFrame:
     if not MANIFEST_PATH.exists():
         raise FileNotFoundError(
@@ -68,6 +155,7 @@ def load_samples() -> pd.DataFrame:
             "Run scripts/historical_titan_backtest.py first."
         )
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    sector_map = load_sector_map(manifest["symbols"])
     sample_frames = []
     missing = []
 
@@ -83,7 +171,8 @@ def load_samples() -> pd.DataFrame:
             round_trip_cost=ROUND_TRIP_COST,
         )
         samples.insert(0, "symbol", symbol)
-        samples.insert(1, "signal_date", samples.index)
+        samples.insert(1, "sector", sector_map[symbol])
+        samples.insert(2, "signal_date", samples.index)
         sample_frames.append(samples.reset_index(drop=True))
 
     if missing:
@@ -114,9 +203,17 @@ def split_samples(samples: pd.DataFrame, name: str) -> pd.DataFrame:
     _, start, end = split
     start_date = pd.Timestamp(start)
     end_date = pd.Timestamp(end)
+    symbol_sectors = (
+        samples.loc[:, ["symbol", "sector"]]
+        .drop_duplicates()
+        .set_index("symbol")["sector"]
+        .to_dict()
+    )
+    symbol_splits = assign_symbols_by_sector(symbol_sectors)
     # Purge labels whose forward holding period crosses the split boundary.
     selected = samples.loc[
-        (samples["signal_date"] >= start_date)
+        (samples["symbol"].map(symbol_splits) == name)
+        & (samples["signal_date"] >= start_date)
         & (samples["signal_date"] < end_date)
         & (samples["exit_date"] < end_date)
     ]
@@ -380,6 +477,19 @@ def train_and_evaluate() -> Dict[str, Any]:
     train = split_samples(samples, "train")
     validation = split_samples(samples, "validation")
     test = split_samples(samples, "test")
+    symbol_sectors = (
+        samples.loc[:, ["symbol", "sector"]]
+        .drop_duplicates()
+        .set_index("symbol")["sector"]
+        .to_dict()
+    )
+    symbol_splits = assign_symbols_by_sector(symbol_sectors)
+    sector_split_counts: Dict[str, Dict[str, int]] = {}
+    for symbol, sector in symbol_sectors.items():
+        counts = sector_split_counts.setdefault(
+            sector, {"train": 0, "validation": 0, "test": 0}
+        )
+        counts[symbol_splits[symbol]] += 1
     for name, split in (("train", train), ("validation", validation), ("test", test)):
         if split.empty or split["target"].nunique() != 2:
             raise ValueError(f"{name} split is empty or contains only one target class")
@@ -451,6 +561,9 @@ def train_and_evaluate() -> Dict[str, Any]:
             "feature_names": list(ALL_FEATURES),
             "threshold": threshold,
             "research_variants": research_variants,
+            "sector_by_symbol": symbol_sectors,
+            "symbol_split": symbol_splits,
+            "symbol_split_seed": SYMBOL_SPLIT_SEED,
             "label_horizon_bars": HORIZON_BARS,
             "round_trip_cost": ROUND_TRIP_COST,
             "paper_eligible": paper_eligible,
@@ -476,6 +589,21 @@ def train_and_evaluate() -> Dict[str, Any]:
         "data_source": "Yahoo Finance adjusted daily OHLCV",
         "data_manifest": str(MANIFEST_PATH.relative_to(ROOT)),
         "dataset_path": str(SAMPLE_PATH.relative_to(ROOT)),
+        "sector_snapshot": str(SECTOR_MAP_PATH.relative_to(ROOT)),
+        "symbol_split_seed": SYMBOL_SPLIT_SEED,
+        "symbols_by_split": {
+            split_name: sorted(
+                symbol for symbol, assigned_split in symbol_splits.items()
+                if assigned_split == split_name
+            )
+            for split_name in ("train", "validation", "test")
+        },
+        "sector_split_counts": sector_split_counts,
+        "symbol_split_policy": (
+            "Disjoint symbols stratified by broad sector; target 50% train, "
+            "25% validation, 25% test. For sectors with fewer than three symbols, "
+            "validation and test cannot both contain a distinct symbol."
+        ),
         "model_path": str(MODEL_PATH.relative_to(ROOT)),
         "label": (
             f"next-open to close after {HORIZON_BARS} sessions; "
@@ -503,6 +631,7 @@ def train_and_evaluate() -> Dict[str, Any]:
         "warnings": [
             "Patterns are derived from OHLCV; Yahoo Finance does not supply ground-truth pattern labels.",
             "The default stock universe is selected from current NIFTY 500 members and has survivorship bias.",
+            "Sector stratification uses a snapshot of current broad-sector labels, not historical point-in-time sector membership.",
             "Signals overlap; bootstrap uncertainty is clustered by symbol-year, not a portfolio simulation.",
             "2023-2026 was already examined in the prior strategy review, so this is not a virgin holdout.",
             "No taxes, market impact, or liquidity/position limits are modeled.",
