@@ -18,12 +18,12 @@ def test_order_acceptance_without_fill_is_pending_and_not_retried(monkeypatch):
     executor = OpenAlgoExecutor()
 
     result = executor.place_order("RELIANCE", "BUY", 3, 100)
-    duplicate = executor.place_order("RELIANCE", "BUY", 3, 100)
+    blocked = executor.place_order("TCS", "BUY", 3, 100)
 
     assert result.status == "PENDING"
     assert result.qty == 0
     assert result.filled_price == 0
-    assert duplicate.status == "UNKNOWN"
+    assert blocked.status == "UNKNOWN"
     assert post.call_count == 1
 
 
@@ -47,9 +47,12 @@ def test_partial_fill_uses_broker_quantity_and_price(monkeypatch):
         "price": 100,
     })
 
-    assert result["success"] is True
+    assert result["success"] is False
+    assert result["status"] == "PARTIAL"
     assert result["quantity"] == 2
     assert result["fill_price"] == 101.5
+    blocked = executor.place_order("TCS", "BUY", 1, 100)
+    assert blocked.status == "UNKNOWN"
 
 
 def test_network_timeout_is_unknown_and_never_resent(monkeypatch):
@@ -58,10 +61,10 @@ def test_network_timeout_is_unknown_and_never_resent(monkeypatch):
     executor = OpenAlgoExecutor()
 
     result = executor.place_order("TCS", "SELL", 1, 100)
-    duplicate = executor.place_order("TCS", "SELL", 1, 100)
+    blocked = executor.place_order("RELIANCE", "SELL", 1, 100)
 
     assert result.status == "UNKNOWN"
-    assert duplicate.status == "UNKNOWN"
+    assert blocked.status == "UNKNOWN"
     assert post.call_count == 1
 
 

@@ -117,6 +117,7 @@ class OpenAlgoExecutor:
         self.key   = OPENALGO_KEY
         self.fills: list[OrderResult] = []
         self._unconfirmed_symbols: set[str] = set()
+        self._trading_halted_reason: Optional[str] = None
 
     def _headers(self):
         return {"Content-Type": "application/json", "X-API-KEY": self.key}
@@ -180,6 +181,9 @@ class OpenAlgoExecutor:
 
         if status in {"PARTIAL", "PENDING", "UNKNOWN"}:
             self._unconfirmed_symbols.add(symbol.upper())
+            self._trading_halted_reason = (
+                f"{status} order for {symbol} requires broker reconciliation"
+            )
         slip = (
             abs(fill_price - entry_price) / entry_price * 100
             if entry_price > 0 and fill_price > 0
@@ -218,7 +222,7 @@ class OpenAlgoExecutor:
             raise ValueError("Reference price must be finite and non-negative.")
         if order_type.upper() != "MARKET" and entry_price <= 0:
             raise ValueError("Limit orders require a positive reference price.")
-        if symbol in self._unconfirmed_symbols:
+        if self._trading_halted_reason:
             return OrderResult(
                 order_id="UNCONFIRMED",
                 symbol=symbol,
@@ -227,10 +231,7 @@ class OpenAlgoExecutor:
                 entry_price=entry_price,
                 status="UNKNOWN",
                 mode="LIVE",
-                reason=(
-                    "A prior order for this symbol is unresolved; "
-                    "reconcile with broker."
-                ),
+                reason=self._trading_halted_reason,
             )
         payload = {
             "symbol":    symbol,
@@ -250,8 +251,8 @@ class OpenAlgoExecutor:
                     direction, symbol, result.qty, result.filled_price,
                 )
             elif result.status in {"PARTIAL", "PENDING", "UNKNOWN"}:
-                logger.error(
-                    "[LIVE] %s order requires broker reconciliation: %s",
+                logger.critical(
+                    "[LIVE] Trading halted; reconcile broker order for %s: %s",
                     symbol, result.reason,
                 )
             return result
@@ -265,6 +266,9 @@ class OpenAlgoExecutor:
             status = "REJECTED" if rejected else "UNKNOWN"
             if status == "UNKNOWN":
                 self._unconfirmed_symbols.add(symbol)
+                self._trading_halted_reason = (
+                    f"Order outcome for {symbol} is unknown; broker reconciliation required"
+                )
             result = OrderResult(
                 order_id="FAILED" if rejected else "UNKNOWN",
                 symbol=symbol,
@@ -296,11 +300,12 @@ class OpenAlgoExecutor:
             )
             
         return {
-            'success': res.status in {"FILLED", "PARTIAL"},
+            'success': res.status == "FILLED",
             'fill_price': res.filled_price,
             'quantity': res.qty,
             'order_id': res.order_id,
-            'error': res.reason if res.status != "FILLED" else ""
+            'status': res.status,
+            'error': res.reason if res.status != "FILLED" else "",
         }
 
     def execute_with_patience(self, symbol: str, direction: str, qty: int,
@@ -335,6 +340,17 @@ class OpenAlgoExecutor:
             raise ValueError("BUY bracket requires stop loss < entry price < target.")
         if direction == "SELL" and not target < entry_price < stop_loss:
             raise ValueError("SELL bracket requires target < entry price < stop loss.")
+        if self._trading_halted_reason:
+            return OrderResult(
+                order_id="UNCONFIRMED",
+                symbol=symbol,
+                direction=direction,
+                qty=0,
+                entry_price=entry_price,
+                status="UNKNOWN",
+                mode="LIVE",
+                reason=self._trading_halted_reason,
+            )
         sl_pts  = abs(entry_price - stop_loss)
         tgt_pts = abs(target - entry_price)
         payload = {
@@ -367,6 +383,10 @@ class OpenAlgoExecutor:
             status = "REJECTED" if rejected else "UNKNOWN"
             if status == "UNKNOWN":
                 self._unconfirmed_symbols.add(symbol)
+                self._trading_halted_reason = (
+                    f"Bracket order outcome for {symbol} is unknown; "
+                    "broker reconciliation required"
+                )
             result = OrderResult(
                 order_id="FAILED" if rejected else "UNKNOWN",
                 symbol=symbol,
