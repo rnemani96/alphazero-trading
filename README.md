@@ -73,6 +73,16 @@ To scan the latest completed daily bars with ₹100,000 of **paper** capital:
 
 This uses Yahoo Finance daily data (which may be delayed), excludes an unfinished current-session candle, and records hypothetical sizing only. It never submits broker orders; the current model remains gated to HOLD.
 
+For a persistent 90-day **shadow** test of the held-out sector symbols, start the daily runner after the model artifact has been trained:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_candlestick_forward_paper.py --capital 100000 --days 90 --loop
+```
+
+The first run snapshots and hashes the frozen baseline model, initializes two independent ₹1,00,000 paper books, scores the latest completed candle, and queues any candidates for the next session's open. Thereafter it logs predictions at each close, simulates eligible entries at the next session's open, exits after five sessions, and includes 0.30% round-trip costs. A separate challenger is refit after each new session using only five-session outcomes whose exit dates precede that session; it waits for at least 500 matured samples and keeps its threshold and training settings fixed. The report compares both books with a buy-and-hold NIFTYBEES benchmark. `--loop` checks once per weekday after 16:00 IST; it does not verify exchange holidays, so no-new-bar days are harmless. Remove the state JSON **and its matching `_frozen_model.joblib` snapshot** only when intentionally starting a fresh run. The state and model snapshot are local, ignored data files.
+
+This is not a live-trading system: no broker is contacted, the model's paper-eligibility gate remains false, and the simulated books are explicitly shadow-only. Daily Yahoo data can be delayed; fees/slippage are approximated by the stated round-trip cost. A challenger retrain is not evidence of improvement—use the untouched forward-period results against NIFTYBEES before considering any other deployment.
+
 Replay the candidate model as a cash-constrained ₹3,00,000 portfolio and compare it with NIFTYBEES:
 
 ```powershell
