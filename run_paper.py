@@ -150,6 +150,141 @@ class DataFetcher:
         self._cache: Dict[str, Dict] = {}
         self._cache_ts: Dict[str, datetime] = {}
         self._cache_secs = cache_secs
+        self._fund_cache: Dict[str, Tuple[float, Dict]] = {}
+
+    def get_stocks_batch(self, symbols: List[str], chunk_size: int = 50) -> List[Dict]:
+        """Batch-fetch NSE stocks via yfinance.download (10-30x faster than serial)."""
+        now = datetime.now()
+        results: Dict[str, Dict] = {}
+        uncached: List[str] = []
+
+        for sym in symbols:
+            ts = self._cache_ts.get(sym)
+            if ts and (now - ts).total_seconds() < self._cache_secs and sym in self._cache:
+                results[sym] = self._cache[sym]
+            else:
+                uncached.append(sym)
+
+        if not uncached:
+            return [results[s] for s in symbols if s in results]
+
+        if not _YF:
+            for sym in uncached:
+                d = self._simulate(sym)
+                self._cache[sym] = d
+                self._cache_ts[sym] = now
+                results[sym] = d
+            return [results[s] for s in symbols if s in results]
+
+        for i in range(0, len(uncached), chunk_size):
+            chunk = uncached[i:i + chunk_size]
+            tickers = [f"{s}.NS" for s in chunk]
+            try:
+                raw = yf.download(
+                    tickers,
+                    period="60d",
+                    interval="1d",
+                    group_by="ticker",
+                    auto_adjust=True,
+                    threads=True,
+                    progress=False,
+                    timeout=20,
+                )
+            except Exception as e:
+                logger.warning("Batch yfinance download failed for chunk %d: %s", i // chunk_size + 1, e)
+                raw = None
+
+            is_multi = raw is not None and not raw.empty and hasattr(raw.columns, "levels") and raw.columns.nlevels > 1
+            level0 = set(raw.columns.get_level_values(0)) if is_multi else set()
+
+            for sym in chunk:
+                ns_sym = f"{sym}.NS"
+                hist = None
+                if raw is not None and not raw.empty:
+                    if is_multi and ns_sym in level0:
+                        hist = raw[ns_sym].dropna(subset=["Close"])
+                    elif not is_multi and len(chunk) == 1:
+                        hist = raw.dropna(subset=["Close"])
+
+                if hist is not None and len(hist) >= 20:
+                    d = self._build_stock_dict(sym, hist)
+                else:
+                    d = self._simulate(sym)
+
+                if d:
+                    self._cache[sym] = d
+                    self._cache_ts[sym] = now
+                    results[sym] = d
+
+        return [results[s] for s in symbols if s in results]
+
+    def _build_stock_dict(self, symbol: str, hist) -> Dict:
+        """Compute indicators and scoring factors from an OHLCV DataFrame."""
+        closes  = hist['Close'].tolist()
+        volumes = hist['Volume'].tolist()
+        highs   = hist['High'].tolist()
+        lows    = hist['Low'].tolist()
+        price   = float(closes[-1])
+        prev    = float(closes[-2]) if len(closes) > 1 else price
+        change_pct = (price - prev) / prev * 100 if prev else 0
+
+        ema20 = self._ema(closes, 20)
+        ema50 = self._ema(closes, 50)
+        rsi   = self._rsi(closes, 14)
+        adx   = self._adx(highs, lows, closes, 14)
+        atr   = self._atr(highs, lows, closes, 14)
+        vol_avg = sum(volumes[-20:]) / 20 if len(volumes) >= 20 else volumes[-1]
+        vol_ratio = volumes[-1] / vol_avg if vol_avg > 0 else 1.0
+
+        momentum = min(1.0, max(0.0, (price - ema50) / ema50 * 10 + 0.5)) if ema50 else 0.5
+        trend_strength = min(1.0, adx / 50.0) if adx else 0.3
+        ret5  = (closes[-1] - closes[-6]) / closes[-6] if len(closes) > 6 else 0
+        ret20 = (closes[-1] - closes[-21]) / closes[-21] if len(closes) > 21 else 0
+        rs    = min(1.0, max(0.0, 0.5 + (ret5 - ret20) * 5))
+        vol_confirm = min(1.0, vol_ratio / 2.0)
+        volatility = min(1.0, (atr / price * 100) / 3.0) if atr and price else 0.3
+
+        # Use 24h cached fundamentals (skip slow per-symbol HTTP call in batch scan)
+        eq = 0.5
+        fii_proxy = 0.5
+        fundamental = {
+            'pe_ratio': 0, 'revenue_growth': 0, 'market_cap_cr': 0,
+            'debt_to_equity': 0, 'roe': 0, 'sector': SYMBOL_SECTOR.get(symbol, 'OTHER'),
+        }
+        cached_f = self._fund_cache.get(symbol)
+        if cached_f and (time.time() - cached_f[0]) < 86400:
+            eq, fii_proxy, fundamental = cached_f[1]
+
+        return {
+            'symbol':            symbol,
+            'price':             round(price, 2),
+            'prev_close':        round(prev, 2),
+            'change_pct':        round(change_pct, 2),
+            'ema20':             round(ema20, 2),
+            'ema50':             round(ema50, 2),
+            'rsi':               round(rsi, 1),
+            'adx':               round(adx, 1),
+            'atr':               round(atr, 2),
+            'volume':            int(volumes[-1]) if volumes[-1] == volumes[-1] else 0,
+            'volume_avg':        int(vol_avg) if vol_avg == vol_avg else 0,
+            'vol_ratio':         round(vol_ratio, 2) if vol_ratio == vol_ratio else 1.0,
+            'momentum':          round(momentum, 3),
+            'trend_strength':    round(trend_strength, 3),
+            'relative_strength': round(rs, 3),
+            'volume_confirm':    round(vol_confirm, 3),
+            'volatility':        round(volatility, 3),
+            'earnings_quality':  round(eq, 3),
+            'fii_interest':      round(fii_proxy, 3),
+            'news_sentiment':    0.5,
+            'fundamental':       fundamental,
+            'closes':            [round(float(c), 2) for c in closes[-50:]],
+            'highs':             [round(float(h), 2) for h in highs[-50:]],
+            'lows':              [round(float(l), 2) for l in lows[-50:]],
+            'volumes':           [int(v) if v == v else 0 for v in volumes[-50:]],
+            'sector':            SYMBOL_SECTOR.get(symbol, 'OTHER'),
+            'source':            'yfinance',
+            'timestamp':         datetime.now().isoformat(),
+        }
 
     def get_stock_data(self, symbol: str) -> Optional[Dict]:
         """Returns dict with price, indicators, fundamental proxies."""
@@ -1042,15 +1177,15 @@ class PaperEngine:
         logger.info(f"  ðŸ”­ ORACLE: {self.macro_context['macro_bias']} | VIX={self.macro_context['vix']} | mult={self.macro_context['size_mult']}")
         self.log(f"ðŸ”­ ORACLE: {self.macro_context['macro_bias']}, VIX={self.macro_context['vix']}, sizeÃ—{self.macro_context['size_mult']}")
 
-        # â”€â”€ 2. Scan all NIFTY50 stocks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        logger.info(f"  ðŸ“¡ Scanning {len(NIFTY50)} stocks...")
-        self.log(f"ðŸ“¡ Scanning {len(NIFTY50)} NIFTY50 stocks...")
-        all_stocks = []
-        for sym in NIFTY50:
-            d = self.fetcher.get_stock_data(sym)
-            if d:
-                all_stocks.append(d)
-        logger.info(f"  âœ“ Fetched {len(all_stocks)} stocks")
+        # ── 2. Batch-scan stocks (parallel yfinance download) ─────────────────
+        max_stocks = self.cfg.get('max_stocks', 100)
+        scan_syms = NIFTY50[:max_stocks] if max_stocks and max_stocks > 0 else NIFTY50
+        logger.info(f"  📡 Scanning {len(scan_syms)} / {len(NIFTY50)} stocks (batch)...")
+        self.log(f"📡 Scanning {len(scan_syms)} stocks...")
+        t_scan = time.time()
+        all_stocks = self.fetcher.get_stocks_batch(scan_syms)
+        live_count = sum(1 for s in all_stocks if s.get('source') == 'yfinance')
+        logger.info(f"  ✓ Fetched {len(all_stocks)} stocks ({live_count} live) in {time.time() - t_scan:.1f}s")
 
         # â”€â”€ 3. NEXUS: regime â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         self.regime = self.nexus.detect(all_stocks, self.macro_context['vix'])
@@ -1292,6 +1427,7 @@ if __name__ == '__main__':
     parser.add_argument('--interval', type=int,   default=300,       help='Iteration interval seconds')
     parser.add_argument('--positions',type=int,   default=5,         help='Max open positions')
     parser.add_argument('--port',     type=int,   default=5001,      help='API server port')
+    parser.add_argument('--max-stocks', type=int, default=100,       help='Max stocks to scan per iteration (0=all)')
     parser.add_argument('--no-api',   action='store_true',           help='Disable API server')
     args = parser.parse_args()
 
@@ -1299,6 +1435,7 @@ if __name__ == '__main__':
         'initial_capital':      args.capital,
         'interval':             args.interval,
         'max_positions':        args.positions,
+        'max_stocks':           args.max_stocks,
         'max_daily_loss_pct':   0.02,
         'max_position_pct':     0.05,
         'max_sector_pct':       0.30,
