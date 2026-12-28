@@ -114,20 +114,21 @@ class OpenAlgoExecutor:
     RETRY_DELAY_S    = 0.05  # 50 ms between retries (Optimized for NSE Co-Location latency)
 
     def __init__(self):
-        self.host  = OPENALGO_HOST
-        self.key   = OPENALGO_KEY
+        self.host  = os.getenv("OPENALGO_URL", os.getenv("OPENALGO_HOST", "http://127.0.0.1:5000"))
+        self.key   = os.getenv("OPENALGO_API_KEY", os.getenv("OPENALGO_KEY", ""))
         self.fills: list[OrderResult] = []
 
     def _headers(self):
         return {"Content-Type": "application/json", "X-API-KEY": self.key}
 
     def _post_with_retry(self, endpoint: str, payload: dict) -> dict:
-        """POST with 3× retry + 500ms backoff. Raises on final failure."""
-        url      = f"{self.host}{endpoint}"
+        """POST with 3× retry + backoff. Raises on final failure."""
+        url = f"{self.host.rstrip('/')}{endpoint}"
+        body = {"apikey": self.key, **payload} if self.key and "apikey" not in payload else payload
         last_err = None
         for attempt in range(1, self.MAX_RETRIES + 1):
             try:
-                resp = requests.post(url, json=payload,
+                resp = requests.post(url, json=body,
                                      headers=self._headers(), timeout=5)
                 resp.raise_for_status()
                 return resp.json()
@@ -155,7 +156,7 @@ class OpenAlgoExecutor:
             "price":     str(round(entry_price, 2)) if order_type != "MARKET" else "0",
         }
         try:
-            data = self._post_with_retry("/placeorder", payload)
+            data = self._post_with_retry("/api/v1/placeorder", payload)
             oid        = data.get("orderid", "UNKNOWN")
             fill       = data.get("fill_price", entry_price)
             qty_filled = int(data.get("qty_filled") or data.get("filled_quantity") or qty)
@@ -207,30 +208,41 @@ class OpenAlgoExecutor:
 
     def execute_with_patience(self, symbol: str, direction: str, qty: int,
                               entry_price: float, wait_seconds: int = 30) -> OrderResult:
-        """Requirement #3.4: Patient Limit Order (Wait 30s before market buy)."""
+        """Patient limit order: polls /api/v1/orderstatus before ever falling back to MARKET."""
         logger.info(f"[PATIENT] Placing limit order for {symbol} @ ₹{entry_price:.2f} (wait {wait_seconds}s)")
-        
+
         # 1. Place Limit Order
         limit_result = self.place_order(symbol, direction, qty, entry_price, order_type="LIMIT")
-        if limit_result.status == "FILLED":
+        if limit_result.status in ("FILLED", "REJECTED"):
             return limit_result
-            
-        # 2. Wait and poll status (Simulation for now; OpenAlgo needs /orderstatus endpoint)
+
+        # 2. Poll order status safely so we never double-fill
         start_time = time.time()
         while time.time() - start_time < wait_seconds:
-            # check_status = self._get_with_retry(f"/orderstatus/{limit_result.order_id}")
-            # if check_status.get('status') == 'FILLED': return ...
-            time.sleep(2) # Polling interval
-            
-        # 3. If still pending, cancel and go market
-        logger.info(f"[PATIENT] {symbol} limit not filled. Switching to MARKET.")
-        self.cancel_order(limit_result.order_id)
+            try:
+                st = self._post_with_retry("/api/v1/orderstatus", {"orderid": limit_result.order_id})
+                order_status = str(st.get("data", {}).get("order_status", st.get("status", ""))).upper()
+                if order_status in ("COMPLETE", "FILLED"):
+                    limit_result.status = "FILLED"
+                    return limit_result
+                if order_status in ("REJECTED", "CANCELLED"):
+                    break
+            except Exception as e:
+                logger.warning("[PATIENT] Order status check failed for %s: %s — aborting fallback to avoid double fill", limit_result.order_id, e)
+                return limit_result
+            time.sleep(2)
+
+        # 3. Cancel before placing MARKET only if cancel succeeds
+        logger.info(f"[PATIENT] {symbol} limit not filled after {wait_seconds}s. Cancelling before MARKET.")
+        if not self.cancel_order(limit_result.order_id):
+            logger.warning("[PATIENT] Cancel failed for %s — skipping MARKET order to avoid double fill", limit_result.order_id)
+            return limit_result
         return self.place_order(symbol, direction, qty, entry_price, order_type="MARKET")
 
     def cancel_order(self, order_id: str) -> bool:
         """Cancel a pending order via OpenAlgo."""
         try:
-            self._post_with_retry("/cancelorder", {"orderid": order_id})
+            self._post_with_retry("/api/v1/cancelorder", {"orderid": order_id})
             return True
         except Exception:
             return False
@@ -257,7 +269,7 @@ class OpenAlgoExecutor:
             "trailing_sl": "0",
         }
         try:
-            data = self._post_with_retry("/placeorder", payload)
+            data = self._post_with_retry("/api/v1/placeorder", payload)
             oid  = data.get("orderid", "UNKNOWN")
             fill = data.get("fill_price", entry_price)
             result = OrderResult(

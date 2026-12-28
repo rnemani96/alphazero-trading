@@ -161,26 +161,39 @@ def validate_symbols_live(symbols: List[str], batch_size: int = 50) -> List[str]
             # fast_info is lightweight — no full download needed
             data = yf.download(
                 tickers_str,
-                period="1d",
+                period="5d",
                 interval="1d",
                 progress=False,
                 auto_adjust=True,
                 group_by="ticker",
             )
+            if data is None or data.empty:
+                logger.warning("Batch validation returned empty DataFrame for %d symbols — keeping batch", len(batch))
+                valid.extend(batch)
+                continue
+
+            is_multi = hasattr(data.columns, "levels") and data.columns.nlevels > 1
+            level0 = set(data.columns.get_level_values(0)) if is_multi else set()
+
             for sym in batch:
                 ns_sym = sym + ".NS"
                 try:
-                    if len(batch) == 1:
-                        # Single ticker returns a plain DataFrame
-                        col = data.get("Close", data.get("close"))
-                        ok = col is not None and not col.dropna().empty
+                    if is_multi:
+                        if ns_sym in level0:
+                            ticker_df = data[ns_sym]
+                        elif "Close" in level0 and ns_sym in data["Close"].columns:
+                            ticker_df = data["Close"][[ns_sym]].rename(columns={ns_sym: "Close"})
+                        else:
+                            ticker_df = None
                     else:
-                        col = data.get(ns_sym, {}).get("Close") if hasattr(data.get(ns_sym, None), "get") else None
-                        try:
-                            col = data["Close"][ns_sym]
-                        except Exception:
-                            col = None
+                        ticker_df = data
+
+                    if ticker_df is None or ticker_df.empty:
+                        ok = False
+                    else:
+                        col = ticker_df.get("Close", ticker_df.get("close"))
                         ok = col is not None and not col.dropna().empty
+
                     if ok:
                         valid.append(sym)
                     else:

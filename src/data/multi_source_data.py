@@ -960,20 +960,23 @@ class MultiSourceData:
             if NSE_PY_OK:
                 import nsepython
                 quote = nsepython.nse_quote(symbol)
-                if quote and 'lastPrice' in quote:
-                    ltp = float(quote['lastPrice'])
-                    prev = float(quote.get('previousClose', ltp))
-                    return {
-                        "ltp":        round(ltp, 2),
-                        "open":       round(float(quote.get('open', ltp)), 2),
-                        "high":       round(float(quote.get('dayHigh', ltp)), 2),
-                        "low":        round(float(quote.get('dayLow', ltp)), 2),
-                        "close":      round(prev, 2),
-                        "volume":     int(quote.get('totalTradedVolume', 0)),
-                        "change":     round(ltp - prev, 2),
-                        "change_pct": round((ltp - prev) / prev * 100 if prev else 0, 2),
-                        "source":     "NSE_DIRECT",
-                    }
+                if quote:
+                    pinfo = quote.get('priceInfo', quote)
+                    if 'lastPrice' in pinfo:
+                        ltp = float(pinfo['lastPrice'])
+                        prev = float(pinfo.get('previousClose', ltp))
+                        hl = pinfo.get('intraDayHighLow', {})
+                        return {
+                            "ltp":        round(ltp, 2),
+                            "open":       round(float(pinfo.get('open', ltp)), 2),
+                            "high":       round(float(hl.get('max', pinfo.get('dayHigh', ltp))), 2),
+                            "low":        round(float(hl.get('min', pinfo.get('dayLow', ltp))), 2),
+                            "close":      round(prev, 2),
+                            "volume":     int(quote.get('marketDeptOrderBook', {}).get('totalTradedVolume', quote.get('totalTradedVolume', 0))),
+                            "change":     round(ltp - prev, 2),
+                            "change_pct": round((ltp - prev) / prev * 100 if prev else 0, 2),
+                            "source":     "NSE_DIRECT",
+                        }
         except Exception as ne:
             logger.debug("[nse_direct] fallback failed for %s: %s", symbol, ne)
             
@@ -1015,17 +1018,19 @@ class MultiSourceData:
                         if q: result[sym] = q
                         continue
 
-                    ltp = df['Close'].iloc[-1]
-                    prev = df['Close'].iloc[-2] if len(df) > 1 else ltp
+                    ltp = float(df['Close'].iloc[-1])
+                    prev = float(df['Close'].iloc[-2]) if len(df) > 1 else ltp
+                    vol_last = int(df['Volume'].iloc[-1]) if 'Volume' in df.columns and not pd.isna(df['Volume'].iloc[-1]) else 0
+                    vol_total = vol_last if vol_last > 0 else int(df['Volume'].fillna(0).sum()) if 'Volume' in df.columns else 0
                     
                     result[sym] = {
-                        "ltp":        round(float(ltp), 2),
+                        "ltp":        round(ltp, 2),
                         "open":       round(float(df['Open'].iloc[-1]), 2),
                         "high":       round(float(df['High'].iloc[-1]), 2),
                         "low":        round(float(df['Low'].iloc[-1]), 2),
-                        "close":      round(float(prev), 2),
-                        "volume":     int(df['Volume'].iloc[-1]),
-                        "change_pct": round((ltp - prev) / prev * 100 if prev else 0, 2),
+                        "close":      round(prev, 2),
+                        "volume":     vol_total,
+                        "change_pct": round(float((ltp - prev) / prev * 100) if prev else 0.0, 2),
                         "source":     "YFINANCE",
                     }
                 except Exception:
@@ -1596,8 +1601,8 @@ class MultiSourceData:
         self._upstox_token = new_token
         logger.info("[Upstox] Access token refreshed.")
 
-    def _refresh_yf_session(self):
-        """Aggressive reset: Clear local Yahoo cache and wait."""
+    def _purge_yf_cache_and_cooldown(self):
+        """Aggressive reset: Clear local Yahoo cache and wait (call only on 401/Invalid Crumb)."""
         logger.warning("[MultiSourceData] 🚨 401/Invalid Crumb: Purging cache and cooling down...")
         try:
             import shutil

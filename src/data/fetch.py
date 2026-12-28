@@ -149,7 +149,14 @@ class DataFetcher:
 
         # OHLCV candle cache keyed by (symbol, interval)
         self._ohlcv_cache:    Dict[tuple, List[Dict]] = {}
+        self._ohlcv_cache_ts: Dict[tuple, datetime]   = {}
         self.ohlcv_cache_ttl  = 300   # 5-minute TTL for candles
+
+        # Macro history persistence
+        self._macro_path = config.get('MACRO_HISTORY_PATH', os.path.join('data', 'cache', 'macro_history.csv'))
+        os.makedirs(os.path.dirname(self._macro_path) or '.', exist_ok=True)
+        self._macro_history = pd.DataFrame()
+        self._load_macro_history()
         
         # yfinance session stabilization
         self._session = None
@@ -293,19 +300,10 @@ class DataFetcher:
         return self.get_ohlcv(symbol, interval, bars)
 
     def _load_macro_history(self):
-
-        if NSE_PYTHON_OK:
-            logger.info(f"DataFetcher ready — real NSE data via nsepython (mode={self.mode})")
-        elif YFINANCE_OK:
-            logger.info(f"DataFetcher ready — real NSE data via yfinance fallback (mode={self.mode})")
-        else:
-            logger.warning("No data source available. Run: pip install nsepython")
-
-    def _load_macro_history(self):
         """Load macro history from CSV to persist across restarts."""
         try:
             if os.path.exists(self._macro_path):
-                self._macro_history = pd.read_csv(self._macro_path, index_index=True)
+                self._macro_history = pd.read_csv(self._macro_path, index_col=0)
                 self._macro_history.index = pd.to_datetime(self._macro_history.index)
             else:
                 self._macro_history = pd.DataFrame()
@@ -358,8 +356,9 @@ class DataFetcher:
         prices:     Dict[str, float] = {}
         per_symbol: Dict[str, Dict]  = {}
 
-        # Batch-fetch all symbols at once for efficiency
-        batch = self._batch_fetch_quotes(symbols)
+        # Batch-fetch only uncached symbols for efficiency
+        uncached = [s for s in symbols if not self._is_cache_valid(s)]
+        batch = self._batch_fetch_quotes(uncached) if uncached else {}
 
         for sym in symbols:
             if self._is_cache_valid(sym):
@@ -548,6 +547,80 @@ class DataFetcher:
                 logger.debug(f"nsepython fetch failed for {sym}: {e}")
         return result
 
+    def _fetch_single_quote(self, symbol: str) -> Optional[Dict]:
+        """Fetch a single live quote via nsepython or yfinance."""
+        if NSE_PYTHON_OK:
+            nse_quote_fn = _get_nse_fn("nse_quote")
+            if nse_quote_fn:
+                try:
+                    quote = nse_quote_fn(symbol)
+                    if quote:
+                        entry = self._parse_nse_quote(symbol, quote)
+                        if entry and entry.get('price', 0) > 0:
+                            return entry
+                except Exception as e:
+                    logger.debug(f"nsepython single quote failed for {symbol}: {e}")
+
+        if not YFINANCE_OK:
+            return None
+
+        yticker = _to_yahoo(symbol)
+        try:
+            tk = yf.Ticker(yticker)
+            df = tk.history(period="5d", interval="1d", auto_adjust=True)
+            if df is None or df.empty:
+                return None
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.get_level_values(0)
+            df = df.dropna(subset=['Close'])
+            if df.empty:
+                return None
+            latest = df.iloc[-1]
+            prev   = df.iloc[-2] if len(df) >= 2 else latest
+            price      = float(latest['Close'])
+            prev_close = float(prev['Close'])
+            change_pct = round((price - prev_close) / prev_close * 100, 2) if prev_close else 0.0
+            atr = self._compute_atr_from_df(df)
+            return self._build_quote_dict(symbol, price, prev_close, change_pct, atr, df)
+        except Exception as e:
+            logger.debug(f"_fetch_single_quote {symbol}: {e}")
+            return None
+
+    def _build_quote_dict(
+        self,
+        symbol: str,
+        price: float,
+        prev_close: float,
+        change_pct: float,
+        atr: float,
+        df: pd.DataFrame,
+    ) -> Dict[str, Any]:
+        """Build a standardized quote dictionary from OHLCV DataFrame."""
+        latest = df.iloc[-1]
+        close_s = df['Close'].astype(float)
+        ema20 = float(close_s.ewm(span=20, adjust=False).mean().iloc[-1]) if len(close_s) >= 2 else price
+        rsi_s = self._compute_rsi(close_s, min(14, max(2, len(close_s) - 1))) if len(close_s) >= 3 else pd.Series([50.0])
+        rsi_val = float(rsi_s.iloc[-1]) if not pd.isna(rsi_s.iloc[-1]) else 50.0
+        vol_last = int(latest['Volume']) if 'Volume' in df.columns and not pd.isna(latest['Volume']) else 0
+        vol_avg = int(df['Volume'].tail(20).mean()) if 'Volume' in df.columns and len(df) > 0 and not pd.isna(df['Volume'].tail(20).mean()) else vol_last
+        return {
+            'symbol':           symbol,
+            'price':            round(price, 2),
+            'close':            round(price, 2),
+            'open':             round(float(latest['Open']), 2) if 'Open' in df.columns and not pd.isna(latest['Open']) else round(price, 2),
+            'high':             round(float(latest['High']), 2) if 'High' in df.columns and not pd.isna(latest['High']) else round(price, 2),
+            'low':              round(float(latest['Low']), 2) if 'Low' in df.columns and not pd.isna(latest['Low']) else round(price, 2),
+            'prev_close':       round(prev_close, 2),
+            'price_change_pct': round(change_pct, 2),
+            'volume':           vol_last,
+            'avg_volume':       vol_avg,
+            'atr':              round(float(atr), 2) if not pd.isna(atr) else 0.0,
+            'ema20':            round(ema20, 2),
+            'rsi':              round(rsi_val, 1),
+            'source':           'yfinance',
+            'fetched_at':       datetime.now().isoformat(),
+        }
+
     def _parse_batch_quote(
         self,
         symbol:  str,
@@ -557,10 +630,17 @@ class DataFetcher:
     ) -> Optional[Dict]:
         """Extract quote from batch download result."""
         try:
-            if len(all_syms) == 1:
-                df = raw
+            if isinstance(raw.columns, pd.MultiIndex):
+                level0 = raw.columns.get_level_values(0)
+                if yticker in level0:
+                    df = raw[yticker]
+                elif len(all_syms) == 1:
+                    df = raw.copy()
+                    df.columns = df.columns.get_level_values(0)
+                else:
+                    df = None
             else:
-                df = raw[yticker] if yticker in raw.columns.get_level_values(0) else None
+                df = raw if len(all_syms) == 1 else None
 
             if df is None or df.empty:
                 return None
@@ -965,23 +1045,6 @@ class DataFetcher:
     _vix_cache: float = 15.0
     _vix_fetched_at: Optional[datetime] = None
 
-    def _get_vix(self) -> float:
-        """Fetch India VIX from yfinance (cached for 5 min)."""
-        now = datetime.now()
-        if (
-            self._vix_fetched_at is None
-            or (now - DataFetcher._vix_fetched_at).total_seconds() > 300
-        ):
-            try:
-                df = yf.download("^INDIAVIX", period="2d", interval="1d",
-                                  auto_adjust=True, progress=False, timeout=10)
-                if not df.empty:
-                    DataFetcher._vix_cache      = round(float(df['Close'].iloc[-1]), 2)
-                    DataFetcher._vix_fetched_at = now
-            except Exception:
-                pass
-        return DataFetcher._vix_cache
-
     # ── Cache helpers ─────────────────────────────────────────────────────────
 
     def _is_cache_valid(self, symbol: str) -> bool:
@@ -1049,7 +1112,8 @@ class DataFetcher:
         if NSE_PYTHON_OK:
             try:
                 # nse_eq returns a lot of info (metadata, priceInfo, securityInfo, etc)
-                info = nse_eq(symbol)
+                nse_eq_fn = _get_nse_fn("nse_eq")
+                info = nse_eq_fn(symbol) if nse_eq_fn else None
                 if info:
                     metadata = info.get('metadata', {})
                     pinfo    = info.get('priceInfo', {})
@@ -1107,7 +1171,8 @@ class DataFetcher:
                 try:
                     # Index quotes often found in nse_get_index_list or specific index quote
                     # nsepython.nse_quote_ltp("INDIA VIX") or nse_get_index_quote
-                    vix_val = nse_quote_ltp("INDIA VIX")
+                    nse_ltp_fn = _get_nse_fn("nse_quote_ltp")
+                    vix_val = nse_ltp_fn("INDIA VIX") if nse_ltp_fn else None
                     if vix_val and float(vix_val) > 0:
                         DataFetcher._vix_cache      = round(float(vix_val), 2)
                         DataFetcher._vix_fetched_at = now
@@ -1134,8 +1199,9 @@ class DataFetcher:
         try:
             # nse_optionchain_scrapper gives the filtered data directly
             # or we can use nse_optionchain_full
-            data = nse_optionchain_scrapper(symbol)
-            return data
+            oc_fn = _get_nse_fn("nse_optionchain_scrapper")
+            data = oc_fn(symbol) if oc_fn else {}
+            return data or {}
         except Exception as e:
             logger.debug(f"Option chain fetch failed for {symbol}: {e}")
             return {}
