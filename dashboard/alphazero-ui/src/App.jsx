@@ -1120,7 +1120,7 @@ function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
   const wr=evalStats?.win_rate??0;
   const uptime=systemState?.uptime_s??0;
   const uptimeStr=uptime>3600?`${Math.floor(uptime/3600)}h ${Math.floor((uptime%3600)/60)}m`:`${Math.floor(uptime/60)}m`;
-  const sharpe="—";
+  const sharpe=evalStats?.sharpe_ratio!=null?Number(evalStats.sharpe_ratio).toFixed(2):"—";
   const maxDD=evalStats?.max_drawdown_pct!=null?`${((evalStats.max_drawdown_pct||0)*100).toFixed(1)}%`:"—";
   return (
     <div style={{display:"flex",flexDirection:"column",gap:20}}>
@@ -1157,13 +1157,13 @@ function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
         </div>
         <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
           <div style={{color:G.textSec,fontSize:11,fontWeight:600,marginBottom:12}}>Agent Performance</div>
-          {Object.entries(agentKpi).slice(0,6).map(([id,kpi])=>(
+          {Object.entries(agentKpi).slice(0,8).map(([id,kpi])=>(
             <div key={id} style={{marginBottom:8}}>
               <div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}>
-                <span style={{color:G.textSec,fontSize:11}}>{id}</span>
-                <span style={{color:(kpi.kpi??0)>=0.70?G.green:G.yellow,fontSize:11,fontFamily:"monospace"}}>{((kpi.kpi??0)*100).toFixed(0)}%</span>
+                <span style={{color:G.textSec,fontSize:11}}>{id} <span style={{color:G.textMut,fontSize:9}}>({kpi.cycles??0}c)</span></span>
+                <span style={{color:(kpi.kpi??0)>=0.70?G.green:(kpi.kpi??0)>=0.40?G.yellow:G.red,fontSize:11,fontFamily:"monospace"}}>{((kpi.kpi??0)*100).toFixed(0)}%</span>
               </div>
-              <KpiBar value={kpi.kpi??0} max={1} color={(kpi.kpi??0)>=0.70?G.green:G.yellow}/>
+              <KpiBar value={kpi.kpi??0} max={1} color={(kpi.kpi??0)>=0.70?G.green:(kpi.kpi??0)>=0.40?G.yellow:G.red}/>
             </div>
           ))}
         </div>

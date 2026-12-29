@@ -37,6 +37,8 @@ if sys.platform == "win32":
 import threading
 import time
 import webbrowser
+from urllib.error import URLError
+from urllib.request import urlopen
 import yfinance as yf
 from datetime import datetime, timedelta
 from dataclasses import asdict
@@ -413,7 +415,13 @@ def _write_state():
             "nexus_model": os.path.exists(_nexus_model_path),
             "audit_active":_audit is not None,
             "shadow_active":_shadow_mgr is not None,
-            "agent_kpis": {k: float(getattr(v, 'kpi', 0.75)) for k, v in active_agents.items()},
+            "agent_kpis": {
+                k: {
+                    "kpi": float(getattr(v, 'kpi', 0.0) or 0.0),
+                    "cycles": int(getattr(v, 'cycles', _state.get("iteration", 0)) or 0),
+                }
+                for k, v in active_agents.items()
+            },
             "indices": {
                 "nifty": float(_state.get("market_indices", {}).get("NIFTY 50", {}).get("ltp", 24150)),
                 "banknifty": float(_state.get("market_indices", {}).get("NIFTY BANK", {}).get("ltp", 51840)),
@@ -2617,12 +2625,12 @@ def _run_weekly_tuning():
 # ── Dashboard backend ─────────────────────────────────────────────────────────
 
 def _start_dashboard():
-    """Start FastAPI dashboard server and open browser."""
+    """Wait for the local dashboard to serve requests before opening it."""
     try:
         from dashboard.backend import run_dashboard
         port = settings.BACKEND_PORT
-        
-        # Start server in daemon thread
+
+        url = f"http://127.0.0.1:{port}"
         t = threading.Thread(
             target=run_dashboard,
             args=(port, agents, MSD, eb),
@@ -2630,21 +2638,44 @@ def _start_dashboard():
             name="DashboardServer",
         )
         t.start()
-        logger.info("Dashboard server started on http://localhost:%d", port)
 
-        # Open browser in a separate thread to avoid blocking main iteration
-        def open_browser():
-            time.sleep(3.0) # Wait for server to be fully ready
-            url = f"http://localhost:{port}"
-            logger.info("Opening browser → %s", url)
+        deadline = time.monotonic() + 30
+        last_error = None
+        while time.monotonic() < deadline:
+            if not t.is_alive():
+                logger.error("Dashboard server stopped during startup on %s", url)
+                return False
             try:
-                webbrowser.open(url)
-            except Exception as e:
-                logger.debug("Failed to open browser: %s", e)
+                with urlopen(url, timeout=1) as response:
+                    if response.status == 200:
+                        logger.info("Dashboard ready at %s", url)
+                        break
+            except (OSError, URLError, TimeoutError) as exc:
+                last_error = exc
+                time.sleep(0.25)
+        else:
+            logger.error(
+                "Dashboard did not become ready at %s within 30 seconds: %s",
+                url,
+                last_error or "no HTTP response",
+            )
+            return False
 
-        threading.Thread(target=open_browser, daemon=True, name="BrowserLauncher").start()
+        try:
+            if webbrowser.open(url, new=2):
+                logger.info("Opened dashboard in the default browser: %s", url)
+            else:
+                logger.warning(
+                    "Could not open a browser automatically; open %s manually", url
+                )
+        except Exception:
+            logger.exception(
+                "Could not open the default browser; open %s manually", url
+            )
+        return True
     except Exception as exc:
-        logger.warning("Dashboard not available: %s", exc)
+        logger.exception("Dashboard startup failed: %s", exc)
+        return False
 
 
 
