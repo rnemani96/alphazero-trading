@@ -398,35 +398,26 @@ function TabBar({active,setActive,counts}) {
 // ═══════════════════════════════════════════════════════════════════════════
 // TAB: OVERVIEW
 // ═══════════════════════════════════════════════════════════════════════════
-function OverviewTab({picks,positions,allSigs,evalStats,quotes,candleCache,onStock,NSE_UNIVERSE=[],maxPositions=40,apData={}}) {
+function OverviewTab({picks,positions,allSigs,evalStats,quotes,candleCache,onStock,NSE_UNIVERSE=[],maxPositions=40}) {
   const open=positions.filter(p=>p.status==="OPEN");
   const closed=positions.filter(p=>p.status==="CLOSED");
   const openNet=open.reduce((s,p)=>s+calcNetPnl(p).netPnl,0);
   const openGross=open.reduce((s,p)=>s+calcNetPnl(p).grossPnl,0);
   const closedNet=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl,0);
   const closedGross=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).grossPnl,0);
-  // Dynamic since-yesterday calculation from backend history
-  const yday=new Date(Date.now()-86400000).toISOString().slice(0,10);
-  const hist=Array.isArray(apData?.history)?apData.history:[];
-  const recentClosed=hist.filter(t=>String(t.exit_time||t.closed_at||t.exit_date||t.entry_time||t.timestamp||"").slice(0,10)>=yday);
-  const recentRealised=recentClosed.reduce((s,t)=>s+Number(t.pnl??t.realised_pnl??t.net_pnl??0),0);
-  const recentWins=recentClosed.filter(t=>Number(t.pnl??t.realised_pnl??t.net_pnl??0)>0).length;
-  const recentLosses=recentClosed.length-recentWins;
-  const unrealised=(apData?.total_unrealised_pnl!=null)?Number(apData.total_unrealised_pnl):openGross;
-  const totalSinceYday=recentRealised+unrealised;
-  const netPnl=recentClosed.length>0?totalSinceYday:(openNet+closedNet);
-  const grossPnl=recentClosed.length>0?totalSinceYday:(openGross+closedGross);
+  const netPnl=openNet+closedNet;
+  const grossPnl=openGross+closedGross;
   const buy=allSigs.filter(s=>s.signal===1).length;
   const sell=allSigs.filter(s=>s.signal===-1).length;
   const wr=evalStats?.win_rate??0;
-  const freeSlots=Math.max(0,((apData?.max_positions??maxPositions)||40)-open.length);
+  const freeSlots=Math.max(0,(maxPositions||40)-open.length);
   return (
     <div style={{display:"flex",flexDirection:"column",gap:24}}>
       <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:12}}>
         {[
-          {label:"Open Positions",val:open.length,sub:`${freeSlots} of ${(apData?.max_positions??maxPositions)||40} slots free · ${recentClosed.length} closed (since ${yday})`,color:G.blue},
-          {label:"Since Yesterday (Realised)",val:`${recentRealised>=0?"+":""}₹${Math.abs(recentRealised).toLocaleString("en-IN",{maximumFractionDigits:2})}`,sub:`${recentClosed.length} trades · ${recentWins}W / ${recentLosses}L`,color:recentRealised>=0?G.green:G.red},
-          {label:"Total P&L (Since Yesterday)",val:`${netPnl>=0?"+":""}₹${Math.abs(netPnl).toLocaleString("en-IN",{maximumFractionDigits:2})}`,sub:`Realised: ${recentRealised>=0?"+":""}₹${recentRealised.toFixed(0)} · Open: ${unrealised>=0?"+":""}₹${unrealised.toFixed(0)}`,color:netPnl>=0?G.teal:G.red},
+          {label:"Open Positions",val:open.length,sub:`${freeSlots} of ${maxPositions||40} slots free · ${closed.length} closed`,color:G.blue},
+          {label:"Total Gross P&L",val:`${grossPnl>=0?"+":""}₹${Math.abs(grossPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:`Closed: ${closedGross>=0?"+":""}₹${Math.round(closedGross)} · Open: ${openGross>=0?"+":""}₹${Math.round(openGross)}`,color:grossPnl>=0?G.green:G.red},
+          {label:"Total Net P&L",val:`${netPnl>=0?"+":""}₹${Math.abs(netPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:`Realised: ${closedNet>=0?"+":""}₹${Math.round(closedNet)} · Open: ${openNet>=0?"+":""}₹${Math.round(openNet)}`,color:netPnl>=0?G.teal:G.red},
           {label:"Agent Win Rate",val: `${((wr||0)*100).toFixed(1)}%`,sub:`${evalStats?.total_evaluated??0} evaluated`,color:wr>=0.55?G.green:wr>=0.40?G.yellow:G.red},
         ].map(({label,val,sub,color})=>(
           <div key={label} style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
@@ -2194,7 +2185,7 @@ export default function App() {
         {tab==="overview"&&
           <OverviewTab picks={picks} positions={positions} allSigs={allSigs}
             evalStats={evalStats} quotes={quotes} candleCache={candleCache}
-            onStock={setSelected} NSE_UNIVERSE={NSE_UNIVERSE} apData={apData}/>}
+            onStock={setSelected} NSE_UNIVERSE={NSE_UNIVERSE}/>}
         {tab==="positions"&&
           <PositionsTab positions={positions} mode={systemState.mode}
             authRequired={systemState.dashboard_auth_required} apData={apData}/>}
