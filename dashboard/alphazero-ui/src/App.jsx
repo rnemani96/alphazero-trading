@@ -514,6 +514,76 @@ function OverviewTab({picks,positions,allSigs,evalStats,quotes,candleCache,onSto
           </div>
         </div>
       </div>
+      <CustomWatchlistCard/>
+    </div>
+  );
+}
+
+function CustomWatchlistCard() {
+  const [wl,setWl]=useState({});
+  const [sym,setSym]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [msg,setMsg]=useState("");
+
+  const load=useCallback(async()=>{
+    try{const r=await fetch(`${BACKEND}/api/watchlist`);if(r.ok)setWl(await r.json());}catch{}
+  },[]);
+  useEffect(()=>{load();},[load]);
+
+  const add=async(e)=>{
+    e.preventDefault();
+    const s=sym.trim().toUpperCase().replace(".NS","");
+    if(!s) return;
+    setBusy(true);setMsg("");
+    try{
+      const r=await fetch(`${BACKEND}/api/watchlist`,{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({symbol:s,sector:"CUSTOM"}),
+      });
+      if(r.ok){const d=await r.json();setWl(d.watchlist||{});setSym("");setMsg(`Added ${s} to watchlist`);}
+      else{setMsg("Failed to add symbol");}
+    }catch{setMsg("Backend offline");}
+    setBusy(false);
+  };
+
+  const remove=async(s)=>{
+    try{
+      const r=await fetch(`${BACKEND}/api/watchlist/${encodeURIComponent(s)}`,{method:"DELETE"});
+      if(r.ok){const d=await r.json();setWl(d.watchlist||{});}
+    }catch{}
+  };
+
+  const entries=Object.entries(wl).flatMap(([sec,list])=>(Array.isArray(list)?list:[]).map(s=>({s,sec})));
+
+  return (
+    <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:10,marginBottom:12}}>
+        <div>
+          <span style={{color:G.text,fontSize:13,fontWeight:600}}>Custom Watchlist</span>
+          <span style={{color:G.textSec,fontSize:10,marginLeft:8}}>{entries.length} symbols · saved to config/dynamic_watchlist.json</span>
+        </div>
+        <form onSubmit={add} style={{display:"flex",gap:6,alignItems:"center"}}>
+          <input value={sym} onChange={e=>setSym(e.target.value.toUpperCase())} placeholder="e.g. TATAPOWER"
+            style={{background:G.bg,border:`1px solid ${G.borderMid}`,color:G.text,borderRadius:6,padding:"5px 10px",fontSize:11,fontFamily:"monospace",width:140}}/>
+          <button type="submit" disabled={busy||!sym.trim()}
+            style={{background:G.greenBg,border:`1px solid ${G.green}66`,color:G.green,borderRadius:6,padding:"5px 12px",fontSize:11,fontWeight:600,cursor:"pointer"}}>
+            {busy?"Adding…":"+ Add"}
+          </button>
+        </form>
+      </div>
+      {msg&&<div style={{color:G.green,fontSize:10,marginBottom:8,fontFamily:"monospace"}}>{msg}</div>}
+      {entries.length===0
+        ?<div style={{color:G.textSec,fontSize:11}}>No custom watchlist symbols yet. Add any NSE ticker above.</div>
+        :<div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+          {entries.map(({s,sec})=>(
+            <div key={`${sec}-${s}`} style={{display:"flex",alignItems:"center",gap:6,background:G.bg,border:`1px solid ${G.borderMid}`,borderRadius:6,padding:"4px 8px",fontSize:10,fontFamily:"monospace"}}>
+              <span style={{color:G.text,fontWeight:700}}>{s}</span>
+              <span style={{color:G.textSec,fontSize:9}}>{sec}</span>
+              <button onClick={()=>remove(s)} title={`Remove ${s}`}
+                style={{background:"none",border:"none",color:G.red,cursor:"pointer",padding:0,fontSize:12,lineHeight:1}}>×</button>
+            </div>
+          ))}
+        </div>}
     </div>
   );
 }
