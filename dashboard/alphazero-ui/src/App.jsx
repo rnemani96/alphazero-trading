@@ -400,8 +400,13 @@ function TabBar({active,setActive,counts}) {
 // ═══════════════════════════════════════════════════════════════════════════
 function OverviewTab({picks,positions,allSigs,evalStats,quotes,candleCache,onStock,NSE_UNIVERSE=[],maxPositions=40}) {
   const open=positions.filter(p=>p.status==="OPEN");
-  const netPnl=open.reduce((s,p)=>s+calcNetPnl(p).netPnl,0);
-  const grossPnl=open.reduce((s,p)=>s+calcNetPnl(p).grossPnl,0);
+  const closed=positions.filter(p=>p.status==="CLOSED");
+  const openNet=open.reduce((s,p)=>s+calcNetPnl(p).netPnl,0);
+  const openGross=open.reduce((s,p)=>s+calcNetPnl(p).grossPnl,0);
+  const closedNet=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl,0);
+  const closedGross=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).grossPnl,0);
+  const netPnl=openNet+closedNet;
+  const grossPnl=openGross+closedGross;
   const buy=allSigs.filter(s=>s.signal===1).length;
   const sell=allSigs.filter(s=>s.signal===-1).length;
   const wr=evalStats?.win_rate??0;
@@ -410,9 +415,9 @@ function OverviewTab({picks,positions,allSigs,evalStats,quotes,candleCache,onSto
     <div style={{display:"flex",flexDirection:"column",gap:24}}>
       <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:12}}>
         {[
-          {label:"Open Positions",val:open.length,sub:`${freeSlots} of ${maxPositions||40} slots free`,color:G.blue},
-          {label:"Gross P&L",val:`${grossPnl>=0?"+":""}₹${Math.abs(grossPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:"before charges",color:grossPnl>=0?G.green:G.red},
-          {label:"Estimated Net P&L",val:`${netPnl>=0?"+":""}₹${Math.abs(netPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:"Includes estimated charges",color:netPnl>=0?G.teal:G.red},
+          {label:"Open Positions",val:open.length,sub:`${freeSlots} of ${maxPositions||40} slots free · ${closed.length} closed`,color:G.blue},
+          {label:"Total Gross P&L",val:`${grossPnl>=0?"+":""}₹${Math.abs(grossPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:`Closed: ${closedGross>=0?"+":""}₹${Math.round(closedGross)} · Open: ${openGross>=0?"+":""}₹${Math.round(openGross)}`,color:grossPnl>=0?G.green:G.red},
+          {label:"Total Net P&L",val:`${netPnl>=0?"+":""}₹${Math.abs(netPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:`Realised: ${closedNet>=0?"+":""}₹${Math.round(closedNet)} · Open: ${openNet>=0?"+":""}₹${Math.round(openNet)}`,color:netPnl>=0?G.teal:G.red},
           {label:"Agent Win Rate",val: `${((wr||0)*100).toFixed(1)}%`,sub:`${evalStats?.total_evaluated??0} evaluated`,color:wr>=0.55?G.green:wr>=0.40?G.yellow:G.red},
         ].map(({label,val,sub,color})=>(
           <div key={label} style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
@@ -1186,8 +1191,10 @@ function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
   const open=positions.filter(p=>p.status==="OPEN");
   const wins=closed.filter(p=>calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl>0);
   const losses=closed.filter(p=>calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl<=0);
-  const totalNetPnl=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl,0);
-  const totalCharges=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).totalCharges,0);
+  const closedNetPnl=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl,0);
+  const openNetPnl=open.reduce((s,p)=>s+calcNetPnl(p).netPnl,0);
+  const totalNetPnl=closedNetPnl+openNetPnl;
+  const totalCharges=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).totalCharges,0)+open.reduce((s,p)=>s+calcNetPnl(p).totalCharges,0);
   const wr=evalStats?.win_rate??0;
   const uptime=systemState?.uptime_s??0;
   const uptimeStr=uptime>3600?`${Math.floor(uptime/3600)}h ${Math.floor((uptime%3600)/60)}m`:`${Math.floor(uptime/60)}m`;
@@ -1197,7 +1204,7 @@ function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
     <div style={{display:"flex",flexDirection:"column",gap:20}}>
       <div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:12}}>
         {[
-          {label:"Net Realised P&L",val:`${totalNetPnl>=0?"+":""}₹${Math.abs(totalNetPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,color:totalNetPnl>=0?G.green:G.red},
+          {label:"Total Net P&L",val:`${totalNetPnl>=0?"+":""}₹${Math.abs(totalNetPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,color:totalNetPnl>=0?G.green:G.red},
           {label:"Total Trades",val:closed.length,color:G.blue},
           {label:"Win Rate",val:`${(wr*100).toFixed(1)}%`,color:wr>=0.55?G.green:wr>=0.40?G.yellow:G.red},
           {label:"Sharpe Ratio",val:sharpe,color:G.purple},
