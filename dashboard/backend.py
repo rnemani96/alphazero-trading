@@ -202,6 +202,55 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
     @app.get("/api/candidates")
     async def candidates(): return JSONResponse(_load_json("candidates.json", []))
 
+    @app.get("/api/watchlist")
+    async def get_watchlist():
+        wl_path = _ROOT / "config" / "dynamic_watchlist.json"
+        if wl_path.exists():
+            try:
+                return JSONResponse(json.loads(wl_path.read_text(encoding="utf-8")))
+            except Exception:
+                pass
+        return JSONResponse({})
+
+    @app.post("/api/watchlist")
+    async def add_watchlist_symbol(request: Request):
+        body = await request.json()
+        symbol = str(body.get("symbol", "")).strip().upper().replace(".NS", "")
+        sector = str(body.get("sector", "CUSTOM")).strip().upper() or "CUSTOM"
+        if not symbol:
+            raise HTTPException(status_code=400, detail="symbol is required")
+        wl_path = _ROOT / "config" / "dynamic_watchlist.json"
+        wl: Dict[str, List[str]] = {}
+        if wl_path.exists():
+            try:
+                wl = json.loads(wl_path.read_text(encoding="utf-8"))
+            except Exception:
+                wl = {}
+        bucket = wl.setdefault(sector, [])
+        if symbol not in bucket:
+            bucket.append(symbol)
+            wl_path.write_text(json.dumps(wl, indent=2), encoding="utf-8")
+        return JSONResponse({"ok": True, "symbol": symbol, "sector": sector, "watchlist": wl})
+
+    @app.delete("/api/watchlist/{symbol}")
+    async def remove_watchlist_symbol(symbol: str):
+        sym = symbol.strip().upper().replace(".NS", "")
+        wl_path = _ROOT / "config" / "dynamic_watchlist.json"
+        wl: Dict[str, List[str]] = {}
+        if wl_path.exists():
+            try:
+                wl = json.loads(wl_path.read_text(encoding="utf-8"))
+            except Exception:
+                wl = {}
+        changed = False
+        for sec in list(wl.keys()):
+            if sym in wl[sec]:
+                wl[sec] = [s for s in wl[sec] if s != sym]
+                changed = True
+        if changed:
+            wl_path.write_text(json.dumps(wl, indent=2), encoding="utf-8")
+        return JSONResponse({"ok": True, "removed": changed, "symbol": sym, "watchlist": wl})
+
     @app.get("/api/sources")
     async def sources():
         return JSONResponse([
@@ -241,7 +290,28 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
     @app.get("/evaluation/stats")
     async def evaluation_stats():
         if _agents_ref.get('LENS'):
-            return JSONResponse(_agents_ref['LENS'].get_performance_summary())
+            summary = dict(_agents_ref['LENS'].get_performance_summary() or {})
+            ev = summary.get("evaluator_stats") or {}
+            by_regime: Dict[str, Dict[str, Any]] = {}
+            if hasattr(_agents_ref['LENS'], 'evaluator'):
+                try:
+                    for agent in (_agents_ref['LENS'].evaluator.get_agent_scores() or []):
+                        for reg, vals in (agent.get("regime_accuracy") or {}).items():
+                            bucket = by_regime.setdefault(reg, {"wins": 0, "total": 0})
+                            bucket["wins"] += int(vals.get("wins", 0))
+                            bucket["total"] += int(vals.get("total", 0))
+                except Exception:
+                    pass
+            summary.setdefault("total_evaluated", ev.get("total_evaluated", 0))
+            summary.setdefault("wins", ev.get("wins", 0))
+            summary.setdefault("losses", ev.get("losses", 0))
+            summary.setdefault("total_points", ev.get("total_points", 0.0))
+            summary.setdefault("avg_pnl_pct", ev.get("avg_pnl_pct", 0.0))
+            summary.setdefault("pending", ev.get("pending", 0))
+            if summary.get("win_rate", 0) == 0 and ev.get("win_rate", 0):
+                summary["win_rate"] = ev["win_rate"]
+            summary.setdefault("by_regime", by_regime)
+            return JSONResponse(summary)
         return JSONResponse({
             "win_rate": 0,
             "total_evaluated": 0,

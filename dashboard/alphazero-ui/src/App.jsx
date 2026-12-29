@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 const G = {
   bg:"#0d1117", canvas:"#010409", surface:"#161b22", surfaceHov:"#1c2128",
   border:"#21262d", borderMid:"#30363d",
-  text:"#e6edf3", textSec:"#8b949e", textMut:"#484f58",
+  text:"#e6edf3", textSec:"#c9d1d9", textMut:"#9ca3af",
   green:"#3fb950", greenBg:"#0f2419", red:"#f85149", redBg:"#1a0800",
   blue:"#58a6ff", blueDim:"#388bfd", yellow:"#d29922", yellowBg:"#1a1000",
   purple:"#bc8cff", orange:"#f0883e", teal:"#39d353", pink:"#ec4899",
