@@ -485,10 +485,13 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                         [receive_task, update_task],
                         return_when=asyncio.FIRST_COMPLETED
                     )
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
                     
                     if update_task in done:
                         event_payload = update_task.result()
-                        receive_task.cancel()
 
                         if event_payload and "_dashboard_event" in event_payload:
                             await websocket.send_text(_safe_json_dumps({
