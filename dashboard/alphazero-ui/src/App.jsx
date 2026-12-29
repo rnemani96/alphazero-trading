@@ -1693,6 +1693,7 @@ function AgentsTab({agentKpi,events,karmaStats,dataSources,agents,connStatus}) {
 // ═══════════════════════════════════════════════════════════════════════════
 function StockModal({stock,onClose,candles,quotes,signals,fundamentals,mode}) {
   const [tab,setTab]=useState("overview");
+  const [expandedPat,setExpandedPat]=useState(null);
   if(!stock) return null;
   const q=quotes?.[stock.s]??{};
   const price=+(q.ltp??stock.price??stock.base??0);
@@ -1772,15 +1773,24 @@ function StockModal({stock,onClose,candles,quotes,signals,fundamentals,mode}) {
                 <div style={{background:G.bg,border:`1px solid ${G.border}`,borderRadius:8,padding:"14px 18px"}}>
                   <div style={{color:G.text,fontWeight:700,fontSize:13,marginBottom:10}}>🕯 Candle Patterns</div>
                   <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-                    {candlePatterns.map((pat,i)=>(
-                      <div key={i} style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:6,padding:"8px 12px"}}>
-                        <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:4}}>
-                          <span style={{fontSize:16}}>{pat.icon}</span>
-                          <span style={{color:pat.type==="bull"?G.green:pat.type==="bear"?G.red:G.yellow,fontWeight:700,fontSize:11}}>{pat.name}</span>
+                    {candlePatterns.map((pat,i)=>{
+                      const isExp=expandedPat===i;
+                      const isLong=pat.desc&&pat.desc.length>100;
+                      return (
+                        <div key={i} onClick={()=>setExpandedPat(isExp?null:i)}
+                          title={isLong?(isExp?"Click to collapse":"Click to view full description"):undefined}
+                          style={{background:G.surface,border:`1px solid ${isExp?G.blue:G.border}`,borderRadius:6,padding:"8px 12px",cursor:isLong?"pointer":"default",maxWidth:isExp?460:220,transition:"all .15s"}}>
+                          <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:4}}>
+                            <span style={{fontSize:16}}>{pat.icon}</span>
+                            <span style={{color:pat.type==="bull"?G.green:pat.type==="bear"?G.red:G.yellow,fontWeight:700,fontSize:11}}>{pat.name}</span>
+                          </div>
+                          <div style={{color:G.textSec,fontSize:10,lineHeight:1.5}}>
+                            {isExp||!isLong?pat.desc:`${pat.desc.slice(0,100)}…`}
+                          </div>
+                          {isLong&&<div style={{color:G.blue,fontSize:9,marginTop:4}}>{isExp?"Show less ▲":"Click for full message ▼"}</div>}
                         </div>
-                        <div style={{color:G.textMut,fontSize:10,lineHeight:1.4,maxWidth:200}}>{pat.desc.slice(0,100)}…</div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
