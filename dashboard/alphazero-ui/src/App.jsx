@@ -1549,12 +1549,14 @@ function AgentsTab({agentKpi,events,karmaStats,dataSources,agents,connStatus}) {
           <div style={{color:G.text,fontSize:13,fontWeight:600,marginBottom:12,display:"flex",alignItems:"center",gap:8}}>
             <span>🧠</span> KARMA Intelligence
           </div>
-          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:10}}>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:10,marginBottom:12}}>
             {[
-              {label:"Episodes",val:karmaStats.episodes??0,color:G.blue},
-              {label:"PPO Win Rate",val:`${((karmaStats.win_rate??0)*100).toFixed(1)}%`,color:(karmaStats.win_rate??0)>=0.55?G.green:G.yellow},
-              {label:"Best Strategy",val:karmaStats.best_strategy??"-",color:G.yellow},
-              {label:"Training",val:karmaStats.training_active?"Active":"Scheduled",color:karmaStats.training_active?G.green:G.textSec},
+              {label:"Episodes",val:karmaStats.learning_episodes??karmaStats.episodes??0,color:G.blue},
+              {label:"Win Rate",val:`${(karmaStats.overall_win_rate??((karmaStats.win_rate??0)*100)).toFixed(1)}%`,color:(karmaStats.overall_win_rate??0)>=55?G.green:(karmaStats.overall_win_rate??0)>=40?G.yellow:G.red},
+              {label:"Best Strategy",val:karmaStats.best_strategy??"-",color:G.green},
+              {label:"Worst Strategy",val:karmaStats.worst_strategy??"-",color:G.red},
+              {label:"Sharpe",val:karmaStats.portfolio_sharpe!=null?Number(karmaStats.portfolio_sharpe).toFixed(2):"—",color:G.purple},
+              {label:"Training",val:karmaStats.training_active?"Active":(karmaStats.last_training?.timestamp??"Scheduled"),color:karmaStats.training_active?G.green:G.textSec},
             ].map(({label,val,color})=>(
               <div key={label} style={{background:G.bg,borderRadius:6,padding:"10px 12px"}}>
                 <div style={{color:G.textMut,fontSize:9,marginBottom:4}}>{label}</div>
@@ -1562,6 +1564,23 @@ function AgentsTab({agentKpi,events,karmaStats,dataSources,agents,connStatus}) {
               </div>
             ))}
           </div>
+          {karmaStats.top_symbols?.length>0&&(
+            <div style={{marginTop:10}}>
+              <div style={{color:G.textSec,fontSize:10,fontWeight:600,marginBottom:6}}>Top Learned Symbols</div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+                {karmaStats.top_symbols.map(s=>(
+                  <div key={s.symbol} style={{background:G.bg,border:`1px solid ${G.border}`,borderRadius:6,padding:"6px 10px",fontSize:10,fontFamily:"monospace"}}>
+                    <span style={{color:G.text,fontWeight:700}}>{s.symbol}</span>{" "}
+                    <span style={{color:G.green}}>{s.wins}W</span>/
+                    <span style={{color:G.red}}>{s.losses}L</span>{" "}
+                    <span style={{color:(s.total_pnl??0)>=0?G.green:G.red}}>
+                      {(s.total_pnl??0)>=0?"+":""}₹{Math.round(s.total_pnl??0).toLocaleString("en-IN")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
