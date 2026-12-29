@@ -260,7 +260,11 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
             ) else "OFFLINE", "icon": "🚀"},
             {"id": "openalgo", "name": "OpenAlgo", "status": "LIVE" if os.getenv("OPENALGO_API_KEY") or os.getenv("OPENALGO_KEY") else "OFFLINE", "icon": "⚡"},
             {"id": "yfinance", "name": "Yahoo Finance", "status": "LIVE", "icon": "📊"},
-            {"id": "nse", "name": "NSE Direct", "status": "LIVE", "icon": "🏛️"},
+            {"id": "nse", "name": "NSE Direct", "status": "LIVE" if os.getenv("NSE_DIRECT_ENABLED", "true").lower() == "true" else "OFFLINE", "icon": "🏛️"},
+            {"id": "stooq", "name": "Stooq", "status": "LIVE" if os.getenv("STOOQ_ENABLED", "true").lower() == "true" else "OFFLINE", "icon": "📉"},
+            {"id": "twelvedata", "name": "Twelve Data", "status": "LIVE" if os.getenv("TWELVE_DATA_KEY") else "OFFLINE", "icon": "🌐"},
+            {"id": "finnhub", "name": "Finnhub", "status": "LIVE" if os.getenv("FINNHUB_KEY") else "OFFLINE", "icon": "📰"},
+            {"id": "alphavantage", "name": "Alpha Vantage", "status": "LIVE" if os.getenv("ALPHA_VANTAGE_KEY") else "OFFLINE", "icon": "📈"},
         ])
         
     @app.get("/api/strategies")
