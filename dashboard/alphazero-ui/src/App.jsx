@@ -1248,7 +1248,8 @@ function EvaluationTab({evalStats,evalHistory,agentScores}) {
           </div>
           <div style={{padding:"16px 18px"}}>
             {Object.entries(evalStats?.by_regime??{}).map(([regime,stats])=>{
-              const wr2=(stats.wins??0)/Math.max(stats.trades??1,1);
+              const count=stats.total??stats.trades??0;
+              const wr2=(stats.wins??0)/Math.max(count,1);
               return (
                 <div key={regime} style={{marginBottom:10}}>
                   <div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}>
@@ -1256,7 +1257,7 @@ function EvaluationTab({evalStats,evalHistory,agentScores}) {
                       {REGIME[regime]?.icon} {regime}
                     </span>
                     <span style={{color:wr2>=0.55?G.green:wr2>=0.40?G.yellow:G.red,fontSize:11,fontFamily:"monospace"}}>
-                      {(wr2*100).toFixed(0)}% · {stats.trades??0} trades
+                      {(wr2*100).toFixed(0)}% · {count} signals
                     </span>
                   </div>
                   <KpiBar value={wr2} max={1} color={wr2>=0.55?G.green:wr2>=0.40?G.yellow:G.red}/>
