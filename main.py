@@ -423,9 +423,9 @@ def _write_state():
                 for k, v in active_agents.items()
             },
             "indices": {
-                "nifty": float(_state.get("market_indices", {}).get("NIFTY 50", {}).get("ltp", 24150)),
-                "banknifty": float(_state.get("market_indices", {}).get("NIFTY BANK", {}).get("ltp", 51840)),
-                "vix": float(_state.get("market_indices", {}).get("INDIA VIX", {}).get("ltp", 14.2)),
+                "nifty": float(_state.get("market_indices", {}).get("NIFTY 50", {}).get("ltp", 0.0)),
+                "banknifty": float(_state.get("market_indices", {}).get("NIFTY BANK", {}).get("ltp", 0.0)),
+                "vix": float(_state.get("market_indices", {}).get("INDIA VIX", {}).get("ltp", 0.0)),
                 "market_open": _is_market_hours(),
                 "today_pnl": float(today_pnl),
                 "todayPnl": float(today_pnl),
@@ -2222,7 +2222,7 @@ def _run_iteration():
                             "target": sig.get('target', 0),
                             "confidence": sig.get('confidence', 0),
                             "sentiment_score": sig.get('hermes_confidence', 0),
-                            "indicator_state": "TODO_full_state", 
+                            "indicator_state": sig.get('indicators', {}), 
                             "strategy": sig.get('top_strategy', 'general')
                         })
                     except Exception as _ae:

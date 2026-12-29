@@ -398,18 +398,19 @@ function TabBar({active,setActive,counts}) {
 // ═══════════════════════════════════════════════════════════════════════════
 // TAB: OVERVIEW
 // ═══════════════════════════════════════════════════════════════════════════
-function OverviewTab({picks,positions,allSigs,evalStats,quotes,candleCache,onStock,NSE_UNIVERSE=[]}) {
+function OverviewTab({picks,positions,allSigs,evalStats,quotes,candleCache,onStock,NSE_UNIVERSE=[],maxPositions=40}) {
   const open=positions.filter(p=>p.status==="OPEN");
   const netPnl=open.reduce((s,p)=>s+calcNetPnl(p).netPnl,0);
   const grossPnl=open.reduce((s,p)=>s+calcNetPnl(p).grossPnl,0);
   const buy=allSigs.filter(s=>s.signal===1).length;
   const sell=allSigs.filter(s=>s.signal===-1).length;
   const wr=evalStats?.win_rate??0;
+  const freeSlots=Math.max(0,(maxPositions||40)-open.length);
   return (
     <div style={{display:"flex",flexDirection:"column",gap:24}}>
       <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:12}}>
         {[
-          {label:"Open Positions",val:open.length,sub:`${10-open.length} slots free`,color:G.blue},
+          {label:"Open Positions",val:open.length,sub:`${freeSlots} of ${maxPositions||40} slots free`,color:G.blue},
           {label:"Gross P&L",val:`${grossPnl>=0?"+":""}₹${Math.abs(grossPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:"before charges",color:grossPnl>=0?G.green:G.red},
           {label:"Estimated Net P&L",val:`${netPnl>=0?"+":""}₹${Math.abs(netPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,sub:"Includes estimated charges",color:netPnl>=0?G.teal:G.red},
           {label:"Agent Win Rate",val: `${((wr||0)*100).toFixed(1)}%`,sub:`${evalStats?.total_evaluated??0} evaluated`,color:wr>=0.55?G.green:wr>=0.40?G.yellow:G.red},
