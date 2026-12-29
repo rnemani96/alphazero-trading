@@ -1186,16 +1186,20 @@ function NewsTab({news}) {
 // ═══════════════════════════════════════════════════════════════════════════
 // TAB: PERFORMANCE
 // ═══════════════════════════════════════════════════════════════════════════
-function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
+function PerformanceTab({evalStats,positions,agentKpi,systemState,apData={}}) {
   const closed=positions.filter(p=>p.status==="CLOSED");
   const open=positions.filter(p=>p.status==="OPEN");
-  const wins=closed.filter(p=>calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl>0);
-  const losses=closed.filter(p=>calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl<=0);
-  const closedNetPnl=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl,0);
+  const hist=Array.isArray(apData?.history)?apData.history:[];
+  const histWins=hist.filter(t=>Number(t.pnl??t.realised_pnl??t.net_pnl??0)>0).length;
+  const histLosses=hist.filter(t=>Number(t.pnl??t.realised_pnl??t.net_pnl??0)<=0).length;
+  const totalTrades=apData?.total_trades??(hist.length||closed.length);
+  const winsCount=apData?.winning_trades??(hist.length?histWins:closed.filter(p=>calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl>0).length);
+  const lossesCount=apData?.losing_trades??(hist.length?histLosses:closed.filter(p=>calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl<=0).length);
+  const closedNetPnl=apData?.total_realised_pnl!=null?Number(apData.total_realised_pnl):closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).netPnl,0);
   const openNetPnl=open.reduce((s,p)=>s+calcNetPnl(p).netPnl,0);
   const totalNetPnl=closedNetPnl+openNetPnl;
   const totalCharges=closed.reduce((s,p)=>s+calcNetPnl({...p,cp:p.exitPrice??p.cp??p.entryPrice}).totalCharges,0)+open.reduce((s,p)=>s+calcNetPnl(p).totalCharges,0);
-  const wr=evalStats?.win_rate??0;
+  const wr=totalTrades>0?(winsCount/totalTrades):(evalStats?.win_rate??0);
   const uptime=systemState?.uptime_s??0;
   const uptimeStr=uptime>3600?`${Math.floor(uptime/3600)}h ${Math.floor((uptime%3600)/60)}m`:`${Math.floor(uptime/60)}m`;
   const sharpe=evalStats?.sharpe_ratio!=null?Number(evalStats.sharpe_ratio).toFixed(2):"—";
@@ -1205,7 +1209,7 @@ function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
       <div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:12}}>
         {[
           {label:"Total Net P&L",val:`${totalNetPnl>=0?"+":""}₹${Math.abs(totalNetPnl).toLocaleString("en-IN",{maximumFractionDigits:0})}`,color:totalNetPnl>=0?G.green:G.red},
-          {label:"Total Trades",val:closed.length,color:G.blue},
+          {label:"Total Trades",val:totalTrades,color:G.blue},
           {label:"Win Rate",val:`${(wr*100).toFixed(1)}%`,color:wr>=0.55?G.green:wr>=0.40?G.yellow:G.red},
           {label:"Sharpe Ratio",val:sharpe,color:G.purple},
           {label:"Max Drawdown",val:maxDD,color:G.orange},
@@ -1220,7 +1224,7 @@ function PerformanceTab({evalStats,positions,agentKpi,systemState}) {
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
         <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
           <div style={{color:G.textSec,fontSize:11,fontWeight:600,marginBottom:12}}>Win / Loss Breakdown</div>
-          {[[G.green,"Wins",wins.length],[G.red,"Losses",losses.length],[G.textMut,"Open",open.length]].map(([color,label,val])=>(
+          {[[G.green,"Wins",winsCount],[G.red,"Losses",lossesCount],[G.textMut,"Open",open.length]].map(([color,label,val])=>(
             <div key={label} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
               <span style={{color:G.textSec,fontSize:11}}>{label}</span>
               <span style={{color,fontWeight:700,fontSize:14,fontFamily:"monospace"}}>{val}</span>
@@ -2194,7 +2198,7 @@ export default function App() {
         {tab==="news"&&
           <NewsTab news={news}/>}
         {tab==="performance"&&
-          <PerformanceTab evalStats={evalStats} positions={positions} agentKpi={agentKpi} systemState={systemState}/>}
+          <PerformanceTab evalStats={evalStats} positions={positions} agentKpi={agentKpi} systemState={systemState} apData={apData}/>}
         {tab==="evaluation"&&
           <EvaluationTab evalStats={evalStats} evalHistory={evalHistory} agentScores={agentScores}/>}
         {tab==="agents"&&
