@@ -1626,7 +1626,10 @@ function StockModal({stock,onClose,candles,quotes,signals,fundamentals,mode}) {
   if(!stock) return null;
   const q=quotes?.[stock.s]??{};
   const price=+(q.ltp??stock.price??stock.base??0);
-  const change24h=q.change_pct??stock.chgPct??0;
+  const firstCandle=candles?.length>1?candles[0]:null;
+  const firstClose=firstCandle?(firstCandle.close??firstCandle.Close??0):0;
+  const candleChg=firstClose>0?((price-firstClose)/firstClose)*100:0;
+  const change24h=(q.change_pct!=null&&q.change_pct!==0)?q.change_pct:(stock.chgPct!=null&&stock.chgPct!==0?stock.chgPct:candleChg);
   const candlePatterns=candles?detectCandlePatterns(candles):[];
   const volAnalysis=candles?computeVolumeAnalysis(candles):null;
   const stockSigs=signals??[];
