@@ -1228,15 +1228,15 @@ function EvaluationTab({evalStats,evalHistory,agentScores}) {
               <tbody>
                 {agentScores.map((a,i)=>(
                   <tr key={i} style={{borderBottom:`1px solid ${G.border}`}}>
-                    <td style={{padding:"9px 14px",color:G.text,fontWeight:700,fontSize:12}}>{a.agent}</td>
-                    <td style={{padding:"9px 14px",color:G.textSec,fontSize:11,fontFamily:"monospace"}}>{a.signals??0}</td>
+                    <td style={{padding:"9px 14px",color:G.text,fontWeight:700,fontSize:12}}>{a.agent??a.agent_id}</td>
+                    <td style={{padding:"9px 14px",color:G.textSec,fontSize:11,fontFamily:"monospace"}}>{a.signals??a.total_signals??0}</td>
                     <td style={{padding:"9px 14px"}}>
                       <span style={{color:(a.win_rate??0)>=0.55?G.green:(a.win_rate??0)>=0.40?G.yellow:G.red,fontFamily:"monospace",fontSize:11}}>
                         {((a.win_rate??0)*100).toFixed(0)}%
                       </span>
                     </td>
-                    <td style={{padding:"9px 14px",color:(a.points??0)>=0?G.green:G.red,fontFamily:"monospace",fontSize:11}}>
-                      {(a.points??0)>=0?"+":""}{(a.points??0).toFixed(1)}
+                    <td style={{padding:"9px 14px",color:(a.points??a.total_points??0)>=0?G.green:G.red,fontFamily:"monospace",fontSize:11}}>
+                      {(a.points??a.total_points??0)>=0?"+":""}{(a.points??a.total_points??0).toFixed(1)}
                     </td>
                   </tr>
                 ))}
