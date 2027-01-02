@@ -1649,45 +1649,74 @@ function AgentsTab({agentKpi,events,karmaStats,dataSources,agents,connStatus}) {
         })}
       </div>
 
-      {karmaStats&&(
-        <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
-          <div style={{color:G.text,fontSize:13,fontWeight:600,marginBottom:12,display:"flex",alignItems:"center",gap:8}}>
-            <span>🧠</span> KARMA Intelligence
-          </div>
-          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:10,marginBottom:12}}>
-            {[
-              {label:"Episodes",val:karmaStats.learning_episodes??karmaStats.episodes??0,color:G.blue},
-              {label:"Win Rate",val:`${(karmaStats.overall_win_rate??((karmaStats.win_rate??0)*100)).toFixed(1)}%`,color:(karmaStats.overall_win_rate??0)>=55?G.green:(karmaStats.overall_win_rate??0)>=40?G.yellow:G.red},
-              {label:"Best Strategy",val:karmaStats.best_strategy??"-",color:G.green},
-              {label:"Worst Strategy",val:karmaStats.worst_strategy??"-",color:G.red},
-              {label:"Sharpe",val:karmaStats.portfolio_sharpe!=null?Number(karmaStats.portfolio_sharpe).toFixed(2):"—",color:G.purple},
-              {label:"Training",val:karmaStats.training_active?"Active":(karmaStats.last_training?.timestamp??"Scheduled"),color:karmaStats.training_active?G.green:G.textSec},
-            ].map(({label,val,color})=>(
-              <div key={label} style={{background:G.bg,borderRadius:6,padding:"10px 12px"}}>
-                <div style={{color:G.textMut,fontSize:9,marginBottom:4}}>{label}</div>
-                <div style={{color,fontSize:12,fontWeight:700,fontFamily:"monospace"}}>{val}</div>
-              </div>
-            ))}
-          </div>
-          {karmaStats.top_symbols?.length>0&&(
-            <div style={{marginTop:10}}>
-              <div style={{color:G.textSec,fontSize:10,fontWeight:600,marginBottom:6}}>Top Learned Symbols</div>
-              <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
-                {karmaStats.top_symbols.map(s=>(
-                  <div key={s.symbol} style={{background:G.bg,border:`1px solid ${G.border}`,borderRadius:6,padding:"6px 10px",fontSize:10,fontFamily:"monospace"}}>
-                    <span style={{color:G.text,fontWeight:700}}>{s.symbol}</span>{" "}
-                    <span style={{color:G.green}}>{s.wins}W</span>/
-                    <span style={{color:G.red}}>{s.losses}L</span>{" "}
-                    <span style={{color:(s.total_pnl??0)>=0?G.green:G.red}}>
-                      {(s.total_pnl??0)>=0?"+":""}₹{Math.round(s.total_pnl??0).toLocaleString("en-IN")}
-                    </span>
-                  </div>
-                ))}
-              </div>
+      {karmaStats&&(()=>{
+        const now=new Date();
+        const dd=String(now.getDate()).padStart(2,"0");
+        const mon=now.toLocaleString("en-US",{month:"short"});
+        const todayTag=`${dd}-${mon}`;
+        const isoToday=now.toISOString().slice(0,10);
+        const allEps=Array.isArray(karmaStats.recent_episodes)?karmaStats.recent_episodes:[];
+        const todayEps=allEps.filter(e=>String(e.ts||"").includes(todayTag)||String(e.ts||"").startsWith(isoToday));
+        const tWins=todayEps.filter(e=>String(e.outcome||"").toUpperCase()==="WIN"||Number(e.pnl||0)>0).length;
+        const tLosses=todayEps.length-tWins;
+        const tPnl=todayEps.reduce((s,e)=>s+Number(e.pnl||0),0);
+        const latestEp=todayEps[todayEps.length-1]||null;
+        return (
+          <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
+            <div style={{color:G.text,fontSize:13,fontWeight:600,marginBottom:12,display:"flex",alignItems:"center",gap:8}}>
+              <span>🧠</span> KARMA Intelligence
             </div>
-          )}
-        </div>
-      )}
+            <div style={{color:G.textSec,fontSize:10,fontWeight:700,marginBottom:6,letterSpacing:"0.04em"}}>TODAY'S LEARNING</div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:10,marginBottom:14}}>
+              {[
+                {label:"Today's Episodes",val:todayEps.length,color:G.blue},
+                {label:"Today W / L",val:`${tWins}W / ${tLosses}L`,color:tWins>=tLosses?G.green:G.red},
+                {label:"Today Net P&L",val:`${tPnl>=0?"+":""}₹${Math.round(tPnl).toLocaleString("en-IN")}`,color:tPnl>=0?G.green:G.red},
+                {label:"Latest Strategy",val:latestEp?.strategy??"—",color:G.yellow},
+                {label:"Latest Regime",val:latestEp?.regime??"—",color:G.purple},
+              ].map(({label,val,color})=>(
+                <div key={label} style={{background:G.bg,border:`1px solid ${G.border}`,borderRadius:6,padding:"10px 12px"}}>
+                  <div style={{color:G.textMut,fontSize:9,marginBottom:4}}>{label}</div>
+                  <div style={{color,fontSize:12,fontWeight:700,fontFamily:"monospace"}}>{val}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{color:G.textSec,fontSize:10,fontWeight:700,marginBottom:6,letterSpacing:"0.04em"}}>OVERALL LEARNING</div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:10,marginBottom:12}}>
+              {[
+                {label:"Total Episodes",val:karmaStats.learning_episodes??karmaStats.episodes??0,color:G.blue},
+                {label:"Overall Win Rate",val:`${(karmaStats.overall_win_rate??((karmaStats.win_rate??0)*100)).toFixed(1)}%`,color:(karmaStats.overall_win_rate??0)>=55?G.green:(karmaStats.overall_win_rate??0)>=40?G.yellow:G.red},
+                {label:"Best Strategy",val:karmaStats.best_strategy??"-",color:G.green},
+                {label:"Worst Strategy",val:karmaStats.worst_strategy??"-",color:G.red},
+                {label:"Sharpe",val:karmaStats.portfolio_sharpe!=null?Number(karmaStats.portfolio_sharpe).toFixed(2):"—",color:G.purple},
+                {label:"Training",val:karmaStats.training_active?"Active":(karmaStats.last_training?.timestamp??"Scheduled"),color:karmaStats.training_active?G.green:G.textSec},
+              ].map(({label,val,color})=>(
+                <div key={label} style={{background:G.bg,borderRadius:6,padding:"10px 12px"}}>
+                  <div style={{color:G.textMut,fontSize:9,marginBottom:4}}>{label}</div>
+                  <div style={{color,fontSize:12,fontWeight:700,fontFamily:"monospace"}}>{val}</div>
+                </div>
+              ))}
+            </div>
+            {karmaStats.top_symbols?.length>0&&(
+              <div style={{marginTop:10}}>
+                <div style={{color:G.textSec,fontSize:10,fontWeight:600,marginBottom:6}}>Top Learned Symbols</div>
+                <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+                  {karmaStats.top_symbols.map(s=>(
+                    <div key={s.symbol} style={{background:G.bg,border:`1px solid ${G.border}`,borderRadius:6,padding:"6px 10px",fontSize:10,fontFamily:"monospace"}}>
+                      <span style={{color:G.text,fontWeight:700}}>{s.symbol}</span>{" "}
+                      <span style={{color:G.green}}>{s.wins}W</span>/
+                      <span style={{color:G.red}}>{s.losses}L</span>{" "}
+                      <span style={{color:(s.total_pnl??0)>=0?G.green:G.red}}>
+                        {(s.total_pnl??0)>=0?"+":""}₹{Math.round(s.total_pnl??0).toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       <DataSourcesPanel dataSources={dataSources}/>
 
