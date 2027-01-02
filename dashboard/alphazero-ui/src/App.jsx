@@ -498,24 +498,38 @@ function OverviewTab({picks,positions,allSigs,evalStats,quotes,candleCache,onSto
           </div>
         </div>
         <div style={{background:G.surface,border:`1px solid ${G.border}`,borderRadius:8,padding:"16px 18px"}}>
-          <div style={{color:G.textSec,fontSize:11,fontWeight:600,marginBottom:12}}>NSE Universe — {NSE_UNIVERSE.length} stocks scanned</div>
-          <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-            {picks.slice(0,5).map(st=>{
-              const candles=candleCache[st.s];
-              const price=candles?.length?(candles[candles.length-1].close??candles[candles.length-1].Close??0):quotes[st.s]?.ltp??st.price??st.base??0;
-              const first=candles?.[0];
-              const chg=first?(price-(first.close??first.Close??price))/(first.close??first.Close??price)*100:0;
-              return (
-                <div key={st.s} onClick={()=>onStock(st)}
-                  style={{background:G.blue+"14",border:`1px solid ${G.blue}44`,borderRadius:6,padding:"6px 10px",cursor:"pointer",transition:"all .12s"}}
-                  onMouseEnter={e=>e.currentTarget.style.background=G.blue+"24"}
-                  onMouseLeave={e=>e.currentTarget.style.background=G.blue+"14"}>
-                  <div style={{color:G.blue,fontSize:10,fontWeight:700,fontFamily:"monospace"}}>{st.s}</div>
-                  <div style={{color:G.text,fontSize:11,fontWeight:600,fontFamily:"monospace"}}>₹{(price||0).toFixed(0)}</div>
-                  <div style={{color:chg>=0?G.green:G.red,fontSize:9,fontFamily:"monospace"}}>{chg>=0?"+":""}{(chg||0).toFixed(2)}%</div>
+          <div style={{color:G.textSec,fontSize:11,fontWeight:600,marginBottom:12}}>NSE Universe by Sector — {NSE_UNIVERSE.length} stocks scanned</div>
+          <div style={{display:"flex",flexDirection:"column",gap:10,maxHeight:320,overflowY:"auto",paddingRight:4}}>
+            {Object.entries(NSE_UNIVERSE.reduce((acc,st)=>{
+              const sec=(st.sec||"OTHER").toUpperCase();
+              (acc[sec]=acc[sec]||[]).push(st);
+              return acc;
+            },{})).sort((a,b)=>b[1].length-a[1].length).map(([sec,list])=>(
+              <div key={sec} style={{background:G.bg,border:`1px solid ${G.border}`,borderRadius:6,padding:"8px 10px"}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
+                  <span style={{color:G.blue,fontSize:10,fontWeight:700,letterSpacing:"0.03em"}}>{sec}</span>
+                  <span style={{color:G.textSec,fontSize:9,fontFamily:"monospace"}}>{list.length} stocks</span>
                 </div>
-              );
-            })}
+                <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                  {list.map(st=>{
+                    const candles=candleCache[st.s];
+                    const price=candles?.length?(candles[candles.length-1].close??candles[candles.length-1].Close??0):quotes[st.s]?.ltp??st.price??st.base??0;
+                    const first=candles?.[0];
+                    const chg=first?(price-(first.close??first.Close??price))/(first.close??first.Close??price)*100:quotes[st.s]?.change_pct??0;
+                    return (
+                      <div key={st.s} onClick={()=>onStock(st)}
+                        style={{background:G.surface,border:`1px solid ${G.borderMid}`,borderRadius:5,padding:"4px 8px",cursor:"pointer",transition:"all .12s",display:"flex",alignItems:"center",gap:6}}
+                        onMouseEnter={e=>e.currentTarget.style.borderColor=G.blue}
+                        onMouseLeave={e=>e.currentTarget.style.borderColor=G.borderMid}>
+                        <span style={{color:G.text,fontSize:10,fontWeight:700,fontFamily:"monospace"}}>{st.s}</span>
+                        {price>0&&<span style={{color:G.textSec,fontSize:9,fontFamily:"monospace"}}>₹{price.toFixed(0)}</span>}
+                        {chg!==0&&<span style={{color:chg>=0?G.green:G.red,fontSize:9,fontFamily:"monospace"}}>{chg>=0?"+":""}{chg.toFixed(2)}%</span>}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </div>
