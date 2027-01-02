@@ -486,12 +486,48 @@ def _write_state():
 
 # ── Market timing helpers ─────────────────────────────────────────────────────
 
+_nse_status_cache = {"ts": 0.0, "open": None}
+
+def _check_nse_market_open() -> Optional[bool]:
+    """Query NSE's live marketStatus API (cached 60s) to detect special weekend sessions."""
+    now_ts = time.time()
+    if now_ts - _nse_status_cache["ts"] < 60:
+        return _nse_status_cache["open"]
+    try:
+        import requests
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": "application/json",
+            "Referer": "https://www.nseindia.com/",
+        }
+        sess = requests.Session()
+        sess.get("https://www.nseindia.com", headers=headers, timeout=4)
+        r = sess.get("https://www.nseindia.com/api/marketStatus", headers=headers, timeout=4)
+        if r.ok:
+            data = r.json()
+            for state in data.get("marketState", []):
+                if str(state.get("market", "")).lower() in ("capital market", "cm"):
+                    is_open = str(state.get("marketStatus", "")).strip().lower() == "open"
+                    _nse_status_cache["ts"] = now_ts
+                    _nse_status_cache["open"] = is_open
+                    return is_open
+    except Exception:
+        pass
+    _nse_status_cache["ts"] = now_ts
+    _nse_status_cache["open"] = None
+    return None
+
+
 def _is_market_hours() -> bool:
     now = datetime.now(IST)
     total = now.hour * 60 + now.minute
     in_hours = 9 * 60 <= total <= 15 * 60 + 30
     if os.getenv("FORCE_MARKET_OPEN", "false").lower() == "true":
         return in_hours
+    # Live NSE status check (automatically detects special Saturday/Sunday sessions)
+    live_open = _check_nse_market_open()
+    if live_open is not None:
+        return live_open
     if now.weekday() >= 5:
         return False
     try:
