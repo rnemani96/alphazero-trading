@@ -168,6 +168,7 @@ class KarmaAgent(BaseAgent):
     """
 
     MODEL_PATH = 'models/karma_ppo.zip'
+    STATE_PATH = 'data/cache/karma_state.json'
     _STRATEGY_KEYS = [
         'trend_following', 'mean_reversion', 'breakout',
         'volume', 'momentum', 'options_flow', 'vwap',
@@ -203,7 +204,72 @@ class KarmaAgent(BaseAgent):
         # Subscribe to evaluation events from LENS
         self.subscribe(EventType.SIGNAL_EVALUATED, self._on_evaluated)
 
-        logger.info("KARMA initialised — online learning active, PPO lazy-load enabled")
+        # Restore persisted online learning state across restarts
+        self._load_state()
+
+        # Eager-load saved PPO model if present so ppo_active reflects real readiness
+        if os.path.exists(self.MODEL_PATH):
+            try:
+                self._ppo_model = _load_ppo(self.MODEL_PATH)
+                self._ppo_loaded = self._ppo_model is not None
+            except Exception:
+                self._ppo_loaded = False
+
+        logger.info(
+            "KARMA initialised — episodes=%d, ppo_active=%s",
+            self.learning_episodes, self._ppo_loaded,
+        )
+
+    def _save_state(self) -> None:
+        """Persist KARMA online learning state to disk so restarts never reset progress."""
+        try:
+            os.makedirs(os.path.dirname(self.STATE_PATH) or '.', exist_ok=True)
+            with self._lock:
+                payload = {
+                    'learning_episodes': self.learning_episodes,
+                    'knowledge_updates': self.knowledge_updates,
+                    'strategy_weights': dict(self.strategy_weights),
+                    'strategy_stats': dict(self.strategy_stats),
+                    'performance_history': list(self.performance_history[-300:]),
+                    'discovered_patterns': list(self.discovered_patterns[-50:]),
+                    'symbol_memory': dict(self.symbol_memory),
+                    'regime_stats': {k: dict(v) for k, v in self.regime_stats.items()},
+                    'training_sessions': list(self.training_sessions[-10:]),
+                    'returns': list(self._returns[-200:]),
+                }
+            import json
+            with open(self.STATE_PATH, 'w', encoding='utf-8') as f:
+                json.dump(payload, f, indent=2)
+        except Exception as exc:
+            logger.debug("KARMA state save failed: %s", exc)
+
+    def _load_state(self) -> None:
+        """Load persisted KARMA online learning state from disk if available."""
+        if not os.path.exists(self.STATE_PATH):
+            return
+        try:
+            import json
+            with open(self.STATE_PATH, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            with self._lock:
+                self.learning_episodes = int(data.get('learning_episodes', 0))
+                self.knowledge_updates = int(data.get('knowledge_updates', 0))
+                for k, v in (data.get('strategy_weights') or {}).items():
+                    if k in self.strategy_weights:
+                        self.strategy_weights[k] = float(v)
+                for k, v in (data.get('strategy_stats') or {}).items():
+                    if k in self.strategy_stats and isinstance(v, dict):
+                        self.strategy_stats[k] = v
+                self.performance_history = list(data.get('performance_history') or [])
+                self.discovered_patterns = list(data.get('discovered_patterns') or [])
+                self.symbol_memory = dict(data.get('symbol_memory') or {})
+                for k, v in (data.get('regime_stats') or {}).items():
+                    if isinstance(v, dict):
+                        self.regime_stats[k] = v
+                self.training_sessions = list(data.get('training_sessions') or [])
+                self._returns = list(data.get('returns') or [])
+        except Exception as exc:
+            logger.debug("KARMA state load failed: %s", exc)
 
     # ── Event handler ─────────────────────────────────────────────────────────
 
