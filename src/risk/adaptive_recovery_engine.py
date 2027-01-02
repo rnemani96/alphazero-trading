@@ -175,7 +175,7 @@ class AdaptiveProfitLossRecoveryEngine:
                 mode = "RECOVERY_HURDLE"
                 # In recovery mode, only Grade-A+ setups are allowed
                 conf = max(conf, 0.72)
-                rr = max(rr, 2.50)
+                rr = max(rr, 2.00)
                 agreed = max(agreed, 2)
                 be_trig = min(be_trig, 0.0050)  # Ultra-fast cost-cover lock
                 trail_mult = 1.10
@@ -531,7 +531,7 @@ class AdaptiveProfitLossRecoveryEngine:
     def _recalculate_recovery_thresholds(self):
         """Tightens thresholds when entering recovery mode."""
         self.thresholds.min_confidence = max(self.thresholds.min_confidence, 0.72)
-        self.thresholds.min_rr_ratio = max(self.thresholds.min_rr_ratio, 2.50)
+        self.thresholds.min_rr_ratio = max(self.thresholds.min_rr_ratio, 2.00)
         self.thresholds.min_agent_agreement = max(self.thresholds.min_agent_agreement, 2)
         self.thresholds.breakeven_trigger_pct = 0.0050
         self.thresholds.mode_label = "RECOVERY_HURDLE"
