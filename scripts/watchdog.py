@@ -124,8 +124,10 @@ class ProcessSupervisor:
                 if not self.running:
                     break
 
-                if exit_code == 0:
-                    logger.info("Engine completed normally (exit code 0). Relaunching in %ds...", RESTART_DELAY)
+                if exit_code in (0, 130, -1073741510, 3221225786):
+                    logger.info("Engine stopped cleanly / by Ctrl+C (exit code %s). Exiting supervisor.", exit_code)
+                    self.running = False
+                    break
                 else:
                     self.crash_timestamps.append(time.time())
                     err_msg = (
@@ -136,11 +138,18 @@ class ProcessSupervisor:
                     logger.warning(err_msg)
                     send_telegram_alert(err_msg)
 
+            except KeyboardInterrupt:
+                logger.info("Ctrl+C received. Stopping supervisor and child...")
+                self._handle_signal(signal.SIGINT, None)
+                break
             except Exception as e:
                 logger.error("Supervisor encountered an error while managing process: %s", e)
                 send_telegram_alert(f"🚨 *Supervisor Error*: {e}")
 
-            time.sleep(RESTART_DELAY)
+            try:
+                time.sleep(RESTART_DELAY)
+            except KeyboardInterrupt:
+                break
 
 
 if __name__ == "__main__":
