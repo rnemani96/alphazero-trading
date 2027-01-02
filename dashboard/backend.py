@@ -490,6 +490,8 @@ def create_app(agents: Dict = None, data_fetcher=None, event_bus=None) -> Any:
                     if pending:
                         await asyncio.gather(*pending, return_exceptions=True)
                     
+                    if receive_task in done:
+                        receive_task.result()
                     if update_task in done:
                         event_payload = update_task.result()
 
