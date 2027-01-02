@@ -488,6 +488,10 @@ def _write_state():
 
 def _is_market_hours() -> bool:
     now = datetime.now(IST)
+    total = now.hour * 60 + now.minute
+    in_hours = 9 * 60 <= total <= 15 * 60 + 30
+    if os.getenv("FORCE_MARKET_OPEN", "false").lower() == "true":
+        return in_hours
     if now.weekday() >= 5:
         return False
     try:
@@ -496,9 +500,8 @@ def _is_market_hours() -> bool:
             return False
     except Exception as exc:
         logger.warning("NSE holiday check unavailable: %s", exc)
-    total = now.hour * 60 + now.minute
     # NSE Pre-market starts at 09:00; Live trading at 09:15
-    return 9 * 60 <= total <= 15 * 60 + 30
+    return in_hours
 
 
 def _is_post_market() -> bool:
