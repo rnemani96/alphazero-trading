@@ -579,13 +579,22 @@ function CustomWatchlistCard() {
       {msg&&<div style={{color:G.green,fontSize:10,marginBottom:8,fontFamily:"monospace"}}>{msg}</div>}
       {entries.length===0
         ?<div style={{color:G.textSec,fontSize:11}}>No custom watchlist symbols yet. Add any NSE ticker above.</div>
-        :<div style={{display:"flex",flexWrap:"wrap",gap:6}}>
-          {entries.map(({s,sec})=>(
-            <div key={`${sec}-${s}`} style={{display:"flex",alignItems:"center",gap:6,background:G.bg,border:`1px solid ${G.borderMid}`,borderRadius:6,padding:"4px 8px",fontSize:10,fontFamily:"monospace"}}>
-              <span style={{color:G.text,fontWeight:700}}>{s}</span>
-              <span style={{color:G.textSec,fontSize:9}}>{sec}</span>
-              <button onClick={()=>remove(s)} title={`Remove ${s}`}
-                style={{background:"none",border:"none",color:G.red,cursor:"pointer",padding:0,fontSize:12,lineHeight:1}}>×</button>
+        :<div style={{display:"flex",flexDirection:"column",gap:12}}>
+          {Object.entries(wl).filter(([,list])=>Array.isArray(list)&&list.length>0).map(([sec,list])=>(
+            <div key={sec} style={{background:G.bg,border:`1px solid ${G.border}`,borderRadius:6,padding:"10px 12px"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                <span style={{color:sec==="CUSTOM"?G.green:G.blue,fontSize:11,fontWeight:700,letterSpacing:"0.03em"}}>{sec}</span>
+                <span style={{color:G.textSec,fontSize:10,fontFamily:"monospace"}}>{list.length} stocks</span>
+              </div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+                {list.map(s=>(
+                  <div key={`${sec}-${s}`} style={{display:"flex",alignItems:"center",gap:6,background:G.surface,border:`1px solid ${G.borderMid}`,borderRadius:6,padding:"4px 8px",fontSize:10,fontFamily:"monospace"}}>
+                    <span style={{color:G.text,fontWeight:700}}>{s}</span>
+                    <button onClick={()=>remove(s)} title={`Remove ${s}`}
+                      style={{background:"none",border:"none",color:G.red,cursor:"pointer",padding:0,fontSize:12,lineHeight:1}}>×</button>
+                  </div>
+                ))}
+              </div>
             </div>
           ))}
         </div>}
